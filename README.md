@@ -8,37 +8,32 @@ A http and websocket communicator in nodejs and browser. Mapping functions from 
 [![npm download](https://img.shields.io/npm/dm/w-comor-socketio.svg)](https://npmjs.org/package/w-comor-socketio) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-comor-socketio.svg)](https://www.jsdelivr.com/package/npm/w-comor-socketio)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-comor-socketio/global.html).
+## 定位
+以socket.io溝通前後端並映射函數之RPC套件
+
+## 何時用 / 不適用
+- 適用:瀏覽器或Node.js使用端經socket.io(含長輪詢退路,斷線自動重連)像呼叫本地函數一樣呼叫Node.js伺服端函數(輸入為單一物件)
+- 適用:呼叫失敗須依`err.code`分辨原因(伺服端函數拒絕、連線中斷、輸入無法序列化;無此函數或驗證不通過則為resolve `{ err }`)
+- 適用:以`opt.authenticate`、`opt.filterFuncs`依token把關,或以`opt.serverHapi`掛入既有hapi伺服器
+- 不適用:單次呼叫之輸入超過約1MB(socket.io之預設上限,本套件無選項可調)
+- 不適用:瀏覽器頁面與伺服端不同來源且未經反向代理(伺服端未開socket.io之CORS,預設之長輪詢會被瀏覽器擋下)
+- 不適用:使用端要接收伺服端廣播或推播,請用`w-conversi`
+- 不適用:不需長連線之呼叫,可用`w-comor-hapi`;大檔切片上傳與串流下載,請用`w-converhp`
+
+## API 一覽
+<!-- wpt:api:start -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WComorSocketioClient | opt, [opt.url], [opt.token], [opt.ioSettings], opt.open, opt.close, opt.error, opt.reconn, [opt.debug], [opt.funLog] | 建立SocketIO使用者(Node.js與Browser)端物件 |
+| WComorSocketioServer | opt, [opt.serverHapi], [opt.port], [opt.pathPolling], [opt.authenticate], [opt.filterFuncs], [opt.funcs], [opt.onClientChange], [opt.debug], [opt.funLog] | 建立socket.io伺服器 |
+
+<!-- wpt:api:end -->
 
 ## Parts
 `w-comor-socketio` includes 2 parts: 
 * `w-comor-socketio-server`: for nodejs server
 * `w-comor-socketio-client`: for nodejs and browser client
-
-## Breaking changes (1.0.93)
-Fixes for remote messages, authentication, function lists and options. Valid calls keep their behavior and message format (`token`, `_id`, `func`, `input`, `output`); the changes below only affect invalid input, failures, and the wording of error text.
-
-### Server (`w-comor-socketio-server`)
-* `opt` is read once when the server is created and must be a plain object, otherwise an error is thrown.
-* `opt.port` must be an integer from 1 to 65535 (a numeric string is accepted). When omitted, `8080` is used and it is the port actually given to hapi (before, an omitted port made hapi pick a random port). When given but invalid (`0`, `70000`, `Infinity`, `'0x10'`, `1.5`, `true`...), an error is thrown instead of silently using the default. `opt.port` is not read when `opt.serverHapi` is given.
-* `opt.authenticate`, `opt.filterFuncs` and `opt.serverHapi` throw an error when given but invalid (before, they were silently ignored: no authentication, no filtering, an own server on another port). The check is made when the server is created: a given `opt.authenticate` or `opt.filterFuncs` that is not a function throws `invalid opt.authenticate: must be a function` or `invalid opt.filterFuncs: must be a function` (fixed text, the given value is not echoed; `undefined` and `null` mean not given).
-* `opt.authenticate` that rejects, throws, or resolves a falsy value makes the call fail with `{ err: 'can not authenticate token' }`; it may also return a non-Promise.
-* `opt.filterFuncs(token, funcs)` is now evaluated per token and enforced when a function is called: a token can only call the functions its own list contains, and one token's list never changes another token's list. `funcs` is a copy; the result must be an array and names not in `opt.funcs` are dropped. When it rejects, throws, or returns a non-array, that call gets an error reply.
-* Messages that are not JSON objects (`null`, numbers, strings, arrays) are ignored without a reply.
-* A function that rejects or throws is answered with `reject: true` and `output: { err, name, code? }` (no stack), and the client call rejects with `W_COMOR_REMOTE_ERROR`. Before, the server raised an unhandled rejection (which ends the process by default) and the client call never settled. Output that cannot be serialized (BigInt, circular) is answered the same way with the fixed `err` `can not serialize output` (the native serialization message is not sent). A rejected value that cannot even be read or turned into text (a throwing `toString`, a throwing `message` getter, a revoked Proxy) is answered with the fixed `err` `unknown error`. The `reject` flag of a reply is set only by the server; a `reject` field sent in a request is not copied into the reply.
-* The error text for an unknown function and a failed authentication is now fixed (`can not find function`, `can not authenticate token`; the same wording as `w-comor-hapi`); it no longer echoes the function name or the token. Code that matched the old text (`can not find: <name>`) must be updated.
-* A failure at run time no longer ends the process or breaks a request: when the server cannot start (for example the port is in use, also when the `opt.serverHapi` server fails to start) and when `opt.onClientChange` throws or returns a rejected Promise, it is reported through `opt.funLog(msg, { fn, reason })` (`console.warn` when `opt.funLog` is not a function) and the server goes on. `reason` is `'start'` or `'onClientChange'`; `msg` is a fixed text plus a safe summary of the error, for example `[w-comor-socketio WComorSocketioServer] server start failed (Error EADDRINUSE)`: only the error class and code, never the error message, the stack or request content. The report does not depend on `opt.debug`. Before, a start failure was an unhandled rejection (the process ends by default), and an `opt.onClientChange` that throws at connection time left that client's calls unanswered (its message listener was never registered) and raised an uncaught exception. A server whose start failed does not serve; handle it from the report.
-* Entries of `opt.funcs` that are not functions are ignored; `opt.funcs` that is not an object is treated as not given.
-* `opt.serverHapi`: the server must have `start` and `listener`. This package attaches socket.io to its `listener` and starts it when it is not started yet. If you start the server yourself, start it before creating this server (starting a server that is already starting fails).
-
-### Client (`w-comor-socketio-client`)
-* `opt` is read once and is no longer written back (`opt.url`, `opt.token` and `opt.ioSettings` are not filled in any more); `opt.token` must be a non-empty string (otherwise `'*'`), `opt.ioSettings` a plain object, and `opt.open`, `opt.close`, `opt.error`, `opt.reconn` functions.
-* A call rejects with an `Error` whose `code` is `W_COMOR_INVALID_INPUT` (input that cannot be serialized, or socket.io throws while sending; nothing is sent), `W_COMOR_DISCONNECTED` (the connection was lost before the reply, or the connection is permanently gone) or `W_COMOR_REMOTE_ERROR` (the function rejected or threw on the server; `remoteName` and `remoteCode` carry the server-side error name and code). Before, such calls never settled. Calls made while disconnected but still reconnecting are buffered by socket.io and sent after reconnection.
-* The connection is permanently gone when reconnection was given up (`ioSettings.reconnectionAttempts` used up), when `ioSettings.reconnection` is `false` and the connection is lost, or when the server closes the connection on purpose (socket.io-client does not reconnect then). Calls still waiting, and calls made afterwards, reject at once with `W_COMOR_DISCONNECTED` (before, they were buffered by socket.io and never settled). There is no way to revive such a client; create a new one.
-* A reply whose `output` is `0`, `false`, `''` or `null` now resolves the call (before, it never settled).
-* `opt.reconn` is now called after a reconnection (socket.io-client v3 and later emit `reconnect` on the manager, not on the socket, so it was never called before).
-* `opt.error` is now called when the connection fails (server not reachable, connection refused by the server, and each failed automatic reconnection attempt), with the error socket.io-client reports as `connect_error`; it is still called when the function list cannot be obtained. Before, `opt.error` was attached to the socket `error` event, which socket.io-client v4 never emits, so connection failures were never reported. With the default automatic reconnection it can be called once per attempt while the server is down.
 
 ## Installation
 
@@ -273,3 +268,56 @@ new WComorSocketioClient(opt)
         console.log('client web: catch: ', err)
     })
 ```
+
+## 用法
+
+伺服端與Node.js使用端寫在同一支程式(由`srv.mjs`與`scla.mjs`精簡而成),存成`.mjs`執行。Node.js使用端請由`src`匯入:`dist`之使用端檔依瀏覽器環境打包,在Node.js以預設設定連不上。
+
+```alias
+import WComorSocketioServer from 'w-comor-socketio/dist/w-comor-socketio-server.umd.js'
+import WComorSocketioClient from 'w-comor-socketio/src/WComorSocketioClient.mjs'
+
+//伺服端
+new WComorSocketioServer({
+    port: 8080,
+    funcs: {
+        add: async ({ p1, p2 }) => p1 + p2,
+    },
+})
+
+//使用端
+new WComorSocketioClient({ url: 'http://localhost:8080' })
+    .then(async (wo) => {
+        let r = await wo.add({ p1: 1, p2: 2 })
+        console.log(r)
+        // => 3
+        process.exit(0) //示範用: 伺服端與使用端未提供停止方法
+    })
+```
+
+## Breaking changes (1.0.93)
+Fixes for remote messages, authentication, function lists and options. Valid calls keep their behavior and message format (`token`, `_id`, `func`, `input`, `output`); the changes below only affect invalid input, failures, and the wording of error text.
+
+### Server (`w-comor-socketio-server`)
+* `opt` is read once when the server is created and must be a plain object, otherwise an error is thrown.
+* `opt.port` must be an integer from 1 to 65535 (a numeric string is accepted). When omitted, `8080` is used and it is the port actually given to hapi (before, an omitted port made hapi pick a random port). When given but invalid (`0`, `70000`, `Infinity`, `'0x10'`, `1.5`, `true`...), an error is thrown instead of silently using the default. `opt.port` is not read when `opt.serverHapi` is given.
+* `opt.authenticate`, `opt.filterFuncs` and `opt.serverHapi` throw an error when given but invalid (before, they were silently ignored: no authentication, no filtering, an own server on another port). The check is made when the server is created: a given `opt.authenticate` or `opt.filterFuncs` that is not a function throws `invalid opt.authenticate: must be a function` or `invalid opt.filterFuncs: must be a function` (fixed text, the given value is not echoed; `undefined` and `null` mean not given).
+* `opt.authenticate` that rejects, throws, or resolves a falsy value makes the call fail with `{ err: 'can not authenticate token' }`; it may also return a non-Promise.
+* `opt.filterFuncs(token, funcs)` is now evaluated per token and enforced when a function is called: a token can only call the functions its own list contains, and one token's list never changes another token's list. `funcs` is a copy; the result must be an array and names not in `opt.funcs` are dropped. When it rejects, throws, or returns a non-array, that call gets an error reply.
+* Messages that are not JSON objects (`null`, numbers, strings, arrays) are ignored without a reply.
+* A function that rejects or throws is answered with `reject: true` and `output: { err, name, code? }` (no stack), and the client call rejects with `W_COMOR_REMOTE_ERROR`. Before, the server raised an unhandled rejection (which ends the process by default) and the client call never settled. Output that cannot be serialized (BigInt, circular) is answered the same way with the fixed `err` `can not serialize output` (the native serialization message is not sent). A rejected value that cannot even be read or turned into text (a throwing `toString`, a throwing `message` getter, a revoked Proxy) is answered with the fixed `err` `unknown error`. The `reject` flag of a reply is set only by the server; a `reject` field sent in a request is not copied into the reply.
+* The error text for an unknown function and a failed authentication is now fixed (`can not find function`, `can not authenticate token`; the same wording as `w-comor-hapi`); it no longer echoes the function name or the token. Code that matched the old text (`can not find: <name>`) must be updated.
+* A failure at run time no longer ends the process or breaks a request: when the server cannot start (for example the port is in use, also when the `opt.serverHapi` server fails to start) and when `opt.onClientChange` throws or returns a rejected Promise, it is reported through `opt.funLog(msg, { fn, reason })` (`console.warn` when `opt.funLog` is not a function) and the server goes on. `reason` is `'start'` or `'onClientChange'`; `msg` is a fixed text plus a safe summary of the error, for example `[w-comor-socketio WComorSocketioServer] server start failed (Error EADDRINUSE)`: only the error class and code, never the error message, the stack or request content. The report does not depend on `opt.debug`. Before, a start failure was an unhandled rejection (the process ends by default), and an `opt.onClientChange` that throws at connection time left that client's calls unanswered (its message listener was never registered) and raised an uncaught exception. A server whose start failed does not serve; handle it from the report.
+* Entries of `opt.funcs` that are not functions are ignored; `opt.funcs` that is not an object is treated as not given.
+* `opt.serverHapi`: the server must have `start` and `listener`. This package attaches socket.io to its `listener` and starts it when it is not started yet. If you start the server yourself, start it before creating this server (starting a server that is already starting fails).
+
+### Client (`w-comor-socketio-client`)
+* `opt` is read once and is no longer written back (`opt.url`, `opt.token` and `opt.ioSettings` are not filled in any more); `opt.token` must be a non-empty string (otherwise `'*'`), `opt.ioSettings` a plain object, and `opt.open`, `opt.close`, `opt.error`, `opt.reconn` functions.
+* A call rejects with an `Error` whose `code` is `W_COMOR_INVALID_INPUT` (input that cannot be serialized, or socket.io throws while sending; nothing is sent), `W_COMOR_DISCONNECTED` (the connection was lost before the reply, or the connection is permanently gone) or `W_COMOR_REMOTE_ERROR` (the function rejected or threw on the server; `remoteName` and `remoteCode` carry the server-side error name and code). Before, such calls never settled. Calls made while disconnected but still reconnecting are buffered by socket.io and sent after reconnection.
+* The connection is permanently gone when reconnection was given up (`ioSettings.reconnectionAttempts` used up), when `ioSettings.reconnection` is `false` and the connection is lost, or when the server closes the connection on purpose (socket.io-client does not reconnect then). Calls still waiting, and calls made afterwards, reject at once with `W_COMOR_DISCONNECTED` (before, they were buffered by socket.io and never settled). There is no way to revive such a client; create a new one.
+* A reply whose `output` is `0`, `false`, `''` or `null` now resolves the call (before, it never settled).
+* `opt.reconn` is now called after a reconnection (socket.io-client v3 and later emit `reconnect` on the manager, not on the socket, so it was never called before).
+* `opt.error` is now called when the connection fails (server not reachable, connection refused by the server, and each failed automatic reconnection attempt), with the error socket.io-client reports as `connect_error`; it is still called when the function list cannot be obtained. Before, `opt.error` was attached to the socket `error` event, which socket.io-client v4 never emits, so connection failures were never reported. With the default automatic reconnection it can be called once per attempt while the server is down.
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-comor-socketio/global.html).
