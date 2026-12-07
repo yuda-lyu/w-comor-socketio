@@ -1,16 +1,16 @@
 {
   "name": "w-comor-socketio",
-  "version": "1.0.92",
+  "version": "1.0.93",
   "main": "dist/w-comor-socketio-server.umd.js",
   "dependencies": {
     "@hapi/hapi": "^21.4.14",
     "@hapi/inert": "^7.1.3",
     "socket.io": "^4.8.4",
     "socket.io-client": "^4.8.4",
-    "wsemi": "^1.9.104"
+    "wsemi": "^1.9.106"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.35"
+    "w-package-tools": "^1.1.36"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
