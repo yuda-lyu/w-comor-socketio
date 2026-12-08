@@ -1,6 +1,6 @@
 {
   "name": "w-comor-socketio",
-  "version": "1.0.96",
+  "version": "1.0.97",
   "description": "以socket.io溝通前後端並映射函數之RPC套件",
   "main": "dist/w-comor-socketio-server.umd.js",
   "dependencies": {
@@ -8,7 +8,7 @@
     "@hapi/inert": "^7.1.3",
     "socket.io": "^4.8.4",
     "socket.io-client": "^4.8.4",
-    "wsemi": "^1.9.109"
+    "wsemi": "^1.9.110"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.40"
