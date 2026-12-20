@@ -17,8 +17,8 @@ A http and websocket communicator in nodejs and browser. Mapping functions from 
 - 適用:以`opt.authenticate`、`opt.filterFuncs`依token把關,或以`opt.serverHapi`掛入既有hapi伺服器
 - 不適用:單次呼叫之輸入超過約1MB(socket.io之預設上限,本套件無選項可調)
 - 不適用:瀏覽器頁面與伺服端不同來源且未經反向代理(伺服端未開socket.io之CORS,預設之長輪詢會被瀏覽器擋下)
-- 不適用:使用端要接收伺服端廣播或推播,請用`w-conversi`
-- 不適用:不需長連線之呼叫,可用`w-comor-hapi`;大檔切片上傳與串流下載,請用`w-converhp`
+- 不適用:使用端要接收伺服端廣播或推播,請用`w-conver-socketio`
+- 不適用:不需長連線之呼叫,可用`w-comor-hapi`;大檔切片上傳與串流下載,請用`w-conver-hapi`
 
 ## API 一覽
 <!-- wpt:api:start -->
