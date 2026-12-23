@@ -26,14 +26,14 @@ A http and websocket communicator in nodejs and browser. Mapping functions from 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
 | WComorSocketioClient | opt, [opt.url], [opt.token], [opt.ioSettings], opt.open, opt.close, opt.error, opt.reconn, [opt.debug], [opt.funLog] | 建立SocketIO使用者(Node.js與Browser)端物件 |
-| WComorSocketioServer | opt, [opt.serverHapi], [opt.port], [opt.pathPolling], [opt.authenticate], [opt.filterFuncs], [opt.funcs], [opt.onClientChange], [opt.debug], [opt.funLog] | 建立socket.io伺服器 |
+| WComorSocketioServer | [opt], [opt.serverHapi], [opt.port], [opt.pathPolling], [opt.authenticate], [opt.filterFuncs], [opt.funcs], [opt.onClientChange], [opt.debug], [opt.funLog] | 建立socket.io伺服器 |
 
 <!-- wpt:api:end -->
 
 ## Parts
 `w-comor-socketio` includes 2 parts: 
 * `w-comor-socketio-server`: for nodejs server
-* `w-comor-socketio-client`: for nodejs and browser client
+* `w-comor-socketio-client`: for browser client (in Node.js, import `w-comor-socketio/src/WComorSocketioClient.mjs`)
 
 ## Installation
 
@@ -318,6 +318,34 @@ Fixes for remote messages, authentication, function lists and options. Valid cal
 * A reply whose `output` is `0`, `false`, `''` or `null` now resolves the call (before, it never settled).
 * `opt.reconn` is now called after a reconnection (socket.io-client v3 and later emit `reconnect` on the manager, not on the socket, so it was never called before).
 * `opt.error` is now called when the connection fails (server not reachable, connection refused by the server, and each failed automatic reconnection attempt), with the error socket.io-client reports as `connect_error`; it is still called when the function list cannot be obtained. Before, `opt.error` was attached to the socket `error` event, which socket.io-client v4 never emits, so connection failures were never reported. With the default automatic reconnection it can be called once per attempt while the server is down.
+
+## Breaking changes (after 1.0.105)
+Error replies are built with `cvErr` of `wsemi`, a function result that cannot be transmitted now rejects the call instead of leaving it waiting, and an invalid `opt.token` is refused. Valid calls keep their behavior and message format.
+
+### Server (`w-comor-socketio-server`)
+* `opt` may be omitted (`undefined` or `null`); every key then takes its default (before, an error was thrown). A given `opt` that is not a plain object still throws `invalid opt: must be a readable object`.
+* A rejected or thrown value (from a function or from `opt.filterFuncs`) still gives `reject: true` with `output: { err, name?, code? }` and no stack, now converted by `cvErr`:
+
+| Rejected or thrown value | Before | Now |
+| --- | --- | --- |
+| a function or class | its whole source text | `[Function]` |
+| text containing credentials (connection string, `password` key, `code`) | sent as is | masked (`mongodb://***@...`, `***`) |
+| a non-error object with a non-empty string `message`, e.g. `{ message: 'm', code: 'E1' }` | the JSON of the whole object | only `m` |
+| an error whose `code` is `''`, `NaN` or `Infinity` | kept | no `code` |
+| an error of another realm (`vm`) | treated as a plain object | treated as an error (`name`, `code`) |
+| `Error`, string, plain object, number, boolean, `null`, `undefined`, `Symbol`, `BigInt` in their usual forms | | unchanged |
+
+* Other results that also differ, by the same `cvErr` rules:
+    * An `Error` with an empty or non-string `name` has no `name`; with a non-string `message` its `err` is the name; with `message` and `name` both empty, and for a rejected `''`, `err` is `unknown error` (before `''`). A rejected `NaN` or `Infinity` gives `'NaN'` or `'Infinity'` (before `'null'`).
+    * Objects: `{ message: '' }` gives `unknown error`, `{ message: 7 }` gives `7`, `{ message: null }` gives `null`, an object with only `cause` gives the cause's message, one whose `message` is a function gives `[Function]`.
+    * Circular structures give JSON with `[Circular]` (before `[object Object]`), an object that appears twice is also `[Circular]` the second time, nested `BigInt` becomes a string, objects nested beyond 6 levels are cut to `[Deep]`, `Date` is ISO text without quotes, `RegExp` is its literal, `Map` and `Set` give `[object Map]` and `[object Set]`, `Buffer` gives `[Binary n bytes]`, an object whose `toJSON` returns `undefined` gives `unknown error`, and one whose `toJSON` returns a string gives that string without quotes.
+    * A value that cannot be read no longer always gives `unknown error`: a throwing `message` accessor gives `[Getter/Setter]`, a revoked Proxy gives `***`.
+* A function result that cannot be transmitted (a function or class, a `Symbol`, or a value whose `toJSON` returns `undefined`) is answered with `reject: true` and `output: { err: 'can not serialize output' }`, like `BigInt` and circular structures, and the client call rejects with `W_COMOR_REMOTE_ERROR` (before, the reply had no `output` and the call never settled). A function that returns `undefined` is still answered with `output: null`.
+* A request whose `_id` cannot be serialized again (extremely deep nesting) is answered with `reject: true` and `output: { err: 'can not serialize output' }` without `_id`. Before, one such message ended the server process, even with an invalid token; upgrade servers that are reachable from untrusted networks.
+
+### Client (`w-comor-socketio-client`)
+* `opt.token` identifies the user. When it is given but invalid (anything but a non-empty string without lone surrogate code units, or a getter that throws), the Promise returned by the constructor rejects with `invalid opt.token: must be a non-empty well-formed string` and no connection is made (before, `'*'` was used instead, connecting under another identity). `undefined` and `null` still mean `'*'`.
+* When `opt` is given but is not a plain object (array, number, string, `Map`, function, class instance...), the Promise rejects with `invalid opt: must be a readable object` (before, every key took its default: it connected to `http://localhost:8080` as `'*'`). `undefined` and `null` still mean all defaults.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-comor-socketio/global.html).

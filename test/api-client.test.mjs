@@ -1,7 +1,7 @@
 //使用者端(WComorSocketioClient)之opt讀取、呼叫失敗、斷線與重連、函數名稱綁定之測試: 以真實socket.io連線(夾具伺服器或本套件伺服器), 只連127.0.0.1
-//規則帳本: sgud/rule/rulebook.md; 需求代號C1~C8、RN1見該檔
+//規則帳本: sgud/rule/rulebook.md; 需求代號C1~C10、RN1見該檔
 import assert from 'assert'
-import { io as ioClient, Socket as IoSocket } from 'socket.io-client'
+import { io as ioClient, Socket as IoSocket, Manager } from 'socket.io-client'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorSocketioClient from '../src/WComorSocketioClient.mjs'
 import WComorSocketioServer from '../src/WComorSocketioServer.mjs'
@@ -140,12 +140,16 @@ describe('api-client', function() {
             assert.strictEqual(s.state, 'pending', '路徑錯誤時不應連線成功')
         })
 
+        //K3例外(規則帳本R13): opt.token識別使用者, 給了而無效即拒, 不改用預設'*'(改前: 靜默以'*'連線)
         let badTokens = [['數字', 123], ['物件', { a: 1 }], ['空字串', ''], ['true', true]]
         badTokens.forEach(function([name, v]) {
-            it(`C1: token為${name}(非非空字串)時使用預設'*'`, async function() {
+            it(`C1: token為${name}(給了而非非空字串)時以固定訊息reject, 不連線`, async function() {
                 let fx = await fixture()
-                await new WComorSocketioClient({ url: fx.url, token: v, ioSettings: { reconnection: false } })
-                assert.strictEqual(fx.received[0].token, '*')
+                let s = await settle(new WComorSocketioClient({ url: fx.url, token: v, ioSettings: { reconnection: false } }))
+                assert.strictEqual(s.state, 'rejected')
+                assert.strictEqual(s.e.message, 'invalid opt.token: must be a non-empty well-formed string')
+                assert.strictEqual(fx.sockets.length, 0)
+                await assertNoUnhandled()
             })
         })
 
@@ -1164,7 +1168,6 @@ describe('api-client', function() {
 
         let cases = [
             ['url', 'a non-empty string', 'http://localhost:8080'],
-            ['token', 'a non-empty string', '*'],
             ['ioSettings', 'a plain object', '{}'],
             ['open', 'a function', 'none'],
             ['close', 'a function', 'none'],
@@ -1185,7 +1188,7 @@ describe('api-client', function() {
                             logs.push({ msg, info })
                         },
                     }
-                    opt[key] = (key === 'url' || key === 'token') ? 987654321 : 'SECRET-VALUE' //url與token之無效值須為非字串(字串即有效)
+                    opt[key] = (key === 'url') ? 987654321 : 'SECRET-VALUE' //url之無效值須為非字串(字串即有效)
                     if (key === 'ioSettings') {
                         opt.ioSettings = 'SECRET-VALUE' //無效而取預設{}(會連線至夾具, 於finally關閉)
                     }
@@ -1204,6 +1207,27 @@ describe('api-client', function() {
             })
         })
 
+        it('C9: token給了而無效時以拋錯型reject回應, debug為true亦不另警告、不建立連線物件', async function() {
+            let logs = []
+            let spy = spyClientInternals()
+            try {
+                let s = await settle(new WComorSocketioClient({
+                    ioSettings: NO_CONNECT,
+                    token: 987654321,
+                    debug: true,
+                    funLog: (msg) => logs.push(msg),
+                }))
+                assert.strictEqual(s.state, 'rejected')
+                assert.strictEqual(s.e.message, 'invalid opt.token: must be a non-empty well-formed string')
+                assert.deepStrictEqual(logs, [])
+                assert.strictEqual(spy.sockets.size, 0)
+            }
+            finally {
+                spy.closeAll()
+                spy.restore()
+            }
+        })
+
         it('C9: debug未給或非true時不警告', function() {
             let logs = []
             let funLog = function(msg) {
@@ -1211,15 +1235,194 @@ describe('api-client', function() {
             }
             let spy = spyClientInternals()
             try {
-                new WComorSocketioClient({ ioSettings: NO_CONNECT, url: 5, token: 5, funLog })
-                new WComorSocketioClient({ ioSettings: NO_CONNECT, url: 5, token: 5, funLog, debug: 'true' })
-                new WComorSocketioClient({ ioSettings: NO_CONNECT, url: 5, token: 5, funLog, debug: false })
+                new WComorSocketioClient({ ioSettings: NO_CONNECT, url: 5, open: 5, funLog })
+                new WComorSocketioClient({ ioSettings: NO_CONNECT, url: 5, open: 5, funLog, debug: 'true' })
+                new WComorSocketioClient({ ioSettings: NO_CONNECT, url: 5, open: 5, funLog, debug: false })
                 assert.deepStrictEqual(logs, [])
             }
             finally {
                 spy.closeAll()
                 spy.restore()
             }
+        })
+
+    })
+
+
+    describe('C10 opt.token與opt之拒絕(規則帳本R13, K3例外: 身分鍵給了而無效即拒)', function() {
+
+        let TOKEN_ERR = 'invalid opt.token: must be a non-empty well-formed string'
+        let OPT_ERR = 'invalid opt: must be a readable object'
+        let LONE = 'a' + String.fromCharCode(0xD800) //含孤立之代理碼元
+
+        //noNet, 把socket.io-client之Manager.open換成空函數: 使用者端若仍建立連線物件亦不發起任何網路連線(修前版會以預設url連localhost:8080)
+        async function noNet(fn) {
+            let orig = Manager.prototype.open
+            Manager.prototype.open = function() {
+                return this
+            }
+            let spy = spyClientInternals()
+            try {
+                await fn(spy)
+            }
+            finally {
+                spy.closeAll()
+                spy.restore()
+                Manager.prototype.open = orig
+            }
+        }
+
+        //withCountingGetters, 在opt上為token以外之鍵掛計數之存取器, 供驗證token無效時不再讀其餘之鍵
+        function withCountingGetters(base) {
+            let reads = []
+            for (let k of ['url', 'ioSettings', 'open', 'close', 'error', 'reconn']) {
+                Object.defineProperty(base, k, {
+                    enumerable: true,
+                    get: function() {
+                        reads.push(k)
+                        return undefined
+                    },
+                })
+            }
+            return { opt: base, reads }
+        }
+
+        let badTokens = [
+            ['空字串', ''],
+            ['數字0', 0],
+            ['數字', 123],
+            ['NaN', NaN],
+            ['true', true],
+            ['false', false],
+            ['BigInt', 10n],
+            ['Symbol', Symbol('t')],
+            ['物件', { a: 1 }],
+            ['陣列', ['tk']],
+            ['函數', () => 'tk'],
+            ['String物件', new String('tk')], // eslint-disable-line no-new-wrappers
+            ['含孤立代理碼元之字串', LONE],
+        ]
+        badTokens.forEach(function([name, v]) {
+            it(`C10: token為${name}時以固定訊息reject, 不讀其餘之鍵、不建立連線物件`, async function() {
+                await noNet(async function(spy) {
+                    let { opt, reads } = withCountingGetters({ token: v })
+                    let s = await settle(new WComorSocketioClient(opt), 500)
+                    assert.strictEqual(s.state, 'rejected', `state=${s.state}`)
+                    assert.strictEqual(s.e.message, TOKEN_ERR)
+                    assert.deepStrictEqual(reads, [])
+                    assert.strictEqual(spy.sockets.size, 0)
+                    await assertNoUnhandled()
+                })
+            })
+        })
+
+        it('C10: token之存取器讀取拋錯時以固定訊息reject, 不讀其餘之鍵、不建立連線物件', async function() {
+            await noNet(async function(spy) {
+                let { opt, reads } = withCountingGetters({})
+                Object.defineProperty(opt, 'token', {
+                    enumerable: true,
+                    get: function() {
+                        throw new Error('SECRET-GETTER')
+                    },
+                })
+                let s = await settle(new WComorSocketioClient(opt), 500)
+                assert.strictEqual(s.state, 'rejected', `state=${s.state}`)
+                assert.strictEqual(s.e.message, TOKEN_ERR)
+                assert.deepStrictEqual(reads, [])
+                assert.strictEqual(spy.sockets.size, 0)
+                await assertNoUnhandled()
+            })
+        })
+
+        let revoked = Proxy.revocable({}, {})
+        revoked.revoke()
+        let badOpts = [
+            ['陣列', []],
+            ['數字', 5],
+            ['字串', 'x'],
+            ['true', true],
+            ['函數', () => 1],
+            ['Map', new Map([['token', 'tk']])],
+            ['類別實例', new (class Opt {
+                constructor() {
+                    this.token = 'tk'
+                }
+            })()],
+            ['已撤銷之Proxy', revoked.proxy],
+        ]
+        badOpts.forEach(function([name, v]) {
+            it(`C10: opt為${name}(非一般物件)時以固定訊息reject, 不建立連線物件`, async function() {
+                await noNet(async function(spy) {
+                    let s = await settle(new WComorSocketioClient(v), 500)
+                    assert.strictEqual(s.state, 'rejected', `state=${s.state}`)
+                    assert.strictEqual(s.e.message, OPT_ERR)
+                    assert.strictEqual(spy.sockets.size, 0)
+                    await assertNoUnhandled()
+                })
+            })
+        })
+
+        //未給者取預設: 不發起連線, 以觸發socket之connect事件使其送出getFuncs請求, 由送出內容取得token
+        let absents = [['未帶opt', []], ['opt為undefined', [undefined]], ['opt為null', [null]], ['opt為{}', [{}]], ['token為undefined', [{ token: undefined }]], ['token為null', [{ token: null }]]]
+        absents.forEach(function([name, args]) {
+            it(`C10: ${name}時各鍵取預設(url為http://localhost:8080、token為*)`, async function() {
+                await noNet(async function(spy) {
+                    let origSend = IoSocket.prototype.send
+                    let sent = []
+                    IoSocket.prototype.send = function(m) {
+                        sent.push(m)
+                        return this
+                    }
+                    try {
+                        let pm = new WComorSocketioClient(...args)
+                        let socks = Array.from(spy.sockets)
+                        assert.strictEqual(socks.length, 1)
+                        assert.strictEqual(socks[0].io.uri, 'http://localhost:8080')
+                        socks[0].emitReserved('connect')
+                        assert.strictEqual(sent.length, 1)
+                        assert.strictEqual(JSON.parse(sent[0]).token, '*')
+                        assert.strictEqual(JSON.parse(sent[0]).func, 'getFuncs')
+                        assert.strictEqual((await settle(pm, 20)).state, 'pending')
+                    }
+                    finally {
+                        IoSocket.prototype.send = origSend
+                    }
+                    await assertNoUnhandled()
+                })
+            })
+        })
+
+        let goodTokens = [['中文', '使用者-甲'], ['只含空白', '  '], ['含空白', 'a b'], ['表情符號(成對代理碼元)', 'tk-' + String.fromCodePoint(0x1F511)], ['補充平面漢字', String.fromCodePoint(0x20BB7)]]
+        goodTokens.forEach(function([name, v]) {
+            it(`C10: token為${name}時原樣送出`, async function() {
+                let fx = await fixture()
+                await new WComorSocketioClient({ url: fx.url, token: v, ioSettings: { reconnection: false } })
+                assert.strictEqual(fx.received[0].token, v)
+                await assertNoUnhandled()
+            })
+        })
+
+        it('C10: token未給(undefined、null)時經真實連線送出*', async function() {
+            for (let token of [undefined, null]) {
+                let fx = await fixture()
+                await new WComorSocketioClient({ url: fx.url, token, ioSettings: { reconnection: false } })
+                assert.strictEqual(fx.received[0].token, '*')
+            }
+            await assertNoUnhandled()
+        })
+
+        it('C10: token無效時不對伺服器建立任何連線', async function() {
+            let fx = await fixture()
+            let connections = 0
+            fx.io.engine.on('connection', function() {
+                connections++
+            })
+            let s = await settle(new WComorSocketioClient({ url: fx.url, token: '', ioSettings: { reconnection: false } }), 500)
+            assert.strictEqual(s.state, 'rejected')
+            //以另一合法連線之建立作同步, 確認在此之前沒有來自無效token之連線
+            await new WComorSocketioClient({ url: fx.url, ioSettings: { reconnection: false } })
+            assert.strictEqual(connections, 1)
+            await assertNoUnhandled()
         })
 
     })

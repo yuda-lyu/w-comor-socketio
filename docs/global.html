@@ -141,7 +141,7 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立SocketIO使用者(Node.js與Browser)端物件</p>
-<p>給定opt於建立時讀取一次且不寫回(opt為一般物件，各鍵無效者取預設)。呼叫伺服器端函數之Promise於下列情形reject，錯誤物件之code供程式判斷:
+<p>給定opt於建立時讀取一次且不寫回(opt為一般物件，除token外各鍵無效者取預設)。opt.token為識別使用者之安全相關鍵，未給(undefined、null)取預設'*'，給了而無效(非字串、空字串、含孤立代理碼元、讀取拋錯)時，建構所回傳之Promise以Error('invalid opt.token: must be a non-empty well-formed string')reject(訊息為固定詞彙不含傳入之值，不另加code)，此時不讀其餘之鍵、不建立任何連線、不起計時器；opt給了而非一般物件(陣列、函數、數字、字串、類別實例、Map等)或無法讀取者同樣以Error('invalid opt: must be a readable object')reject。呼叫伺服器端函數之Promise於下列情形reject，錯誤物件之code供程式判斷:
 'W_COMOR_INVALID_INPUT': 輸入無法序列化(如BigInt、循環參照)，或socket.io送出時拋錯，不送出；
 'W_COMOR_DISCONNECTED': 已送出而等待回覆時連線中斷；或連線已永久終止(重連已放棄即ioSettings.reconnectionAttempts用盡、ioSettings.reconnection為false之中斷、伺服器端主動中斷連線)，此時尚未送出之呼叫與其後發出之呼叫亦同；
 'W_COMOR_REMOTE_ERROR': 伺服器端函數reject或拋錯，錯誤訊息為伺服器端回傳之err，伺服器端之錯誤名稱與code分別為remoteName與remoteCode。
@@ -151,7 +151,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WComorSocketioClient.mjs.html">WComorSocketioClient.mjs</a>, <a href="WComorSocketioClient.mjs.html#line109">line 109</a>
+        <a href="WComorSocketioClient.mjs.html">WComorSocketioClient.mjs</a>, <a href="WComorSocketioClient.mjs.html#line124">line 124</a>
     </li></ul></dd>
     
 
@@ -348,7 +348,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入使用者認證用token，須為字串，預設為'*'</p></td>
+            <td class="description last"><p>輸入使用者認證用token，須為格式良好之非空字串(含中文、空白、表情符號)，未給(undefined、null)取預設'*'，給了而無效則建構所回傳之Promise reject</p></td>
         </tr>
 
     
@@ -643,7 +643,7 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果</p>
+    <p>回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果；opt.token或opt無效時以Error reject(見上)</p>
 </div>
 
 
@@ -670,7 +670,7 @@
 
     
 
-    <h4 class="name" id="WComorSocketioServer"><span class="type-signature"></span>WComorSocketioServer<span class="signature">(opt)</span><span class="type-signature"></span></h4>
+    <h4 class="name" id="WComorSocketioServer"><span class="type-signature"></span>WComorSocketioServer<span class="signature">(opt<span class="signature-attributes">opt</span>)</span><span class="type-signature"></span></h4>
 
     
 
@@ -681,8 +681,9 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立socket.io伺服器</p>
-<p>給定opt於建立時讀取一次(非一般物件拋錯)，各鍵之處置: port與serverHapi、authenticate、filterFuncs給了而無效者拋錯(不取預設，避免靜默放行或改綁他埠)，其餘各鍵無效者取預設</p>
-<p>使用者端傳來之訊息須為JSON物件，非物件者(如null、數字、字串、陣列)與無法解析者不處理；函數名稱須為字串且同時為opt.funcs之函數與該token可用者；函數reject或拋錯時，以{ err }(Error者另含name與code)與reject旗標回覆，使用者端之該次呼叫以該錯誤reject，被拒絕之值無法轉為訊息時err為'unknown error'；回覆之reject旗標只由本服務設定，不沿用請求所帶者；回覆內容無法序列化(如BigInt、循環參照)時改以{ err }與reject旗標回覆</p>
+<p>給定opt於建立時讀取一次，未給(undefined與null)視為{}而各鍵取預設，給了而非一般物件(陣列、函數、數字、字串、類別實例、Map等)或無法讀取者拋錯invalid opt: must be a readable object；各鍵之處置: port與serverHapi、authenticate、filterFuncs給了而無效者拋錯(不取預設，避免靜默放行或改綁他埠)，其餘各鍵無效者取預設</p>
+<p>使用者端傳來之訊息須為JSON物件，非物件者(如null、數字、字串、陣列)與無法解析者不處理；函數名稱須為字串且同時為opt.funcs之函數與該token可用者；函數(與opt.filterFuncs)reject或拋錯時，以wsemi cvErr之結果{ err, name?, code? }與reject旗標回覆，使用者端之該次呼叫以該錯誤reject: 連線字串等憑證先遮蔽，err恆為非空字串(得不到文字時為'unknown error')，name與有效之code(有限數字或非空字串)只在錯誤物件時才有鍵，函數為'[Function]'(不輸出原始碼)，不含stack；回覆之reject旗標只由本服務設定，不沿用請求所帶者</p>
+<p>函數之回傳值無法傳輸時(函數、Symbol、toJSON回傳undefined者，以及含BigInt、循環參照、toJSON拋錯者)，以{ err: 'can not serialize output' }與reject旗標回覆；函數回傳undefined時回覆之output為null</p>
 <p>伺服器端回覆之驗證失敗、找不到函數與輸出無法序列化之錯誤訊息為固定詞彙('can not authenticate token'、'can not find function'、'can not serialize output')，不含使用者端傳入之token與函數名稱，亦不含原生錯誤訊息</p>
 <p>執行期失敗之回報：伺服器啟動失敗(埠被占用等，含opt.serverHapi之start拒絕)，以及opt.onClientChange拋錯或回傳之Promise被拒絕時，皆不拋出(不成為unhandled rejection、不使行程結束，亦不影響連線與請求)，改交opt.funLog(msg, { fn, reason })回報，未給函數則用console.warn；reason為'start'(啟動失敗)或'onClientChange'；msg為固定詞彙加錯誤之安全摘要，如'[w-comor-socketio WComorSocketioServer] server start failed (Error EADDRINUSE)'，只含錯誤類別與代碼，不含錯誤訊息、stack與請求內容；啟動失敗後該伺服器不會服務，須由使用端依回報處理。建構時之同步錯誤(opt無效)仍以拋錯回應</p></li></ul></dd>
     
@@ -690,7 +691,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WComorSocketioServer.mjs.html">WComorSocketioServer.mjs</a>, <a href="WComorSocketioServer.mjs.html#line112">line 112</a>
+        <a href="WComorSocketioServer.mjs.html">WComorSocketioServer.mjs</a>, <a href="WComorSocketioServer.mjs.html#line115">line 115</a>
     </li></ul></dd>
     
 
@@ -755,7 +756,11 @@
         <th>Type</th>
 
         
+        <th>Attributes</th>
+        
 
+        
+        <th>Default</th>
         
 
         <th class="last">Description</th>
@@ -781,10 +786,26 @@
             </td>
 
             
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
 
+                
+
+                
+                </td>
             
 
-            <td class="description last"><p>輸入設定參數物件</p>
+            
+                <td class="default">
+                
+                    <code>{}</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入設定參數物件，未給(undefined與null)視為{}</p>
                 <h6>Properties</h6>
                 
 
@@ -1209,7 +1230,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 20 2026 17:03:54 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 19:17:35 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

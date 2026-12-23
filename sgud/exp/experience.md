@@ -64,3 +64,15 @@
 - **未處理 rejection 之收集**:`watchUnhandled`(掛 `process.on('unhandledRejection')`)加 `yieldLoop`(`setImmediate` 讓出數輪)後 `assertNoUnhandled`;只在最後斷言不夠,須等回報出口走完(`mkSink().waitFor`).
 - **取 TIME_WAIT 峰值**:以 `quiet-run` 包住全套之同時,另起每 0.7 秒 `netstat -an -p TCP` 之取樣程序(隱藏視窗、停止檔結束),全套 242 案(含新增之 35 案)基線 516 → 峰值 983;新增之案不以多條短連線為主(一案一個伺服器、少量使用者端),故峰值主要來自既有之連線量.
 - **mutcheck 之 `--at`**:可給多段 `檔:起-迄`(以逗號分隔)只變異本輪改動之行;`--test-files` 限定跑之測試檔以縮短時間;`--bail` 於首個殺死即停該變異之餘下測試.其執行期間不改 `src/` 與所選測試檔(變異之結果以檔案現狀為準).
+
+## E11 錯誤轉換改用 `cvErr`、函數輸出之拒絕、`opt.token`(2026-12-22)
+
+- **換轉換器不只修表列之缺陷**:以同一批 68 個值對照舊自寫轉換與 `cvErr`,35 個輸出不同,其中多數不在任務之差異表內(空字串、`NaN`、非字串之 `message`/`name`、`Map`、`Date`、`Buffer`、深層物件、`toJSON` 物件、`password` 鍵等).先做對照再訂案與 README,不可只照差異表寫案.
+- **函數、Symbol、`toJSON` 回 `undefined` 之回傳值**:`JSON.stringify` 只丟掉 `output` 鍵而不拋錯,使用者端以 `output !== undefined` 辨識回覆,故永懸.判定放在函數回傳值處(`isOmitted`);`toJSON` 於判定與送出各被呼叫一次,第二次才回 `undefined` 之有狀態 `toJSON` 仍會缺鍵(病態,與 w-comor-mqtt 之參考實作同).
+- **使用者端測 `opt` 未給或非一般物件時不連任何位址**:修前版會以預設 `url` 連 `localhost:8080`(本機可能有他人之服務).暫時把 socket.io-client 之 `Manager.prototype.open` 換成空函數即無任何連線;要看送出之 token 時,以 `socket.emitReserved('connect')` 觸發並攔截 `Socket.prototype.send`.
+- 回覆之原始字串以原生使用者端收到之 `message` 事件內容斷言(即連線上實際送出者);stack 以自訂之 `e.stack` 標記字串斷言不外洩.
+- 含孤立代理碼元之字串以 `String.fromCharCode(0xD800)` 組(編輯工具會先把跳脫序列解碼).
+
+- **失敗時之備援回覆也會序列化遠端給之值**(2026-12-23):`send` 於序列化失敗時改送備援回覆,備援回覆仍帶請求之 `_id`;一則約 10 KB、`token` 不必有效之訊息(`_id` 為 `{"toJSON":0,"d":[[…5000 層…]]}`)使兩次 `JSON.stringify` 皆拋 RangeError,於 async 函數內成為未處理 rejection 而使行程結束(離開碼 1).修法為第二層攔截並改送不帶 `_id` 之固定錯誤.
+- **重現時須帶非函數之 `toJSON` 鍵**:Node 26 之純巢狀陣列(5,000 與 100,000 層)序列化不拋錯,只用純巢狀會誤判為無此問題;案內先斷言「本引擎無法再序列化此 `_id`」為前提.
+- **同組套件之一修過之防護須逐一核對其餘**:`w-comor-websocket` 先前已有此第二層保護與測試,本套件漏補.

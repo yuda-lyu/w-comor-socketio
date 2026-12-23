@@ -1,10 +1,12 @@
 //伺服器端(WComorSocketioServer)之遠端訊息、驗證、函數名單、port與opt之測試: 以真實socket.io連線(原生socket.io使用者端)送出遠端訊息, 只連127.0.0.1
-//規則帳本: sgud/rule/rulebook.md; 需求代號R1~R8、RA、RN8見該檔
+//規則帳本: sgud/rule/rulebook.md; 需求代號R1~R8、R14、R15、RA、RN8見該檔
 import assert from 'assert'
+import vm from 'vm'
 import Hapi from '@hapi/hapi'
 import { Socket as ServerSocket } from 'socket.io'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorSocketioServer from '../src/WComorSocketioServer.mjs'
+import WComorSocketioClient from '../src/WComorSocketioClient.mjs'
 import { HOST, waitUntil, yieldLoop, findFreePort, spyHapiServer, waitListening, stopHapi, startLib, openRaw, watchUnhandled, occupyPort, mkSink, mockWarn, fakeHapiServer, fakeExternalHapi } from './tools/comorSocketioTools.mjs'
 
 
@@ -263,7 +265,7 @@ describe('api-server', function() {
             let m1 = await r.rpc('boomObj', null)
             assert.deepStrictEqual(m1.output, { err: '{"a":1}' })
             let m2 = await r.rpc('boomCirc', null)
-            assert.deepStrictEqual(m2.output, { err: '[object Object]' })
+            assert.deepStrictEqual(m2.output, { err: '{"self":"[Circular]"}' }) //cvErr(改前: '[object Object]')
             let m3 = await r.rpc('boomBig', null)
             assert.deepStrictEqual(m3.output, { err: '10' })
             assert.strictEqual(m1.reject && m2.reject && m3.reject, true)
@@ -307,7 +309,8 @@ describe('api-server', function() {
             await assertNoUnhandled()
         })
 
-        it('R2: 被拒絕之值無法轉為訊息(toString與toJSON拋錯、message存取器拋錯、已撤銷之Proxy)時, 回固定訊息unknown error, 不產生未處理rejection, 其後呼叫正常', async function() {
+        //cvErr之結果: 無法取得文字者為unknown error; message存取器以'[Getter/Setter]'呈現; 已撤銷之Proxy為'***'; 皆不拋錯(改前三者皆'unknown error')
+        it('R2: 被拒絕之值無法讀取(toString與toJSON拋錯、message存取器拋錯、已撤銷之Proxy)時, 仍回cvErr之固定結果, 不產生未處理rejection, 其後呼叫正常', async function() {
             let revoked = Proxy.revocable({}, {})
             revoked.revoke()
             let l = await lib({
@@ -334,9 +337,14 @@ describe('api-server', function() {
                 },
             })
             let r = await raw(l)
-            for (let f of ['hostileObj', 'hostileErr', 'hostileProxy']) {
+            let expects = [
+                ['hostileObj', { err: 'unknown error' }],
+                ['hostileErr', { err: '[Getter/Setter]', name: 'Error' }],
+                ['hostileProxy', { err: '***', name: 'Error' }],
+            ]
+            for (let [f, out] of expects) {
                 let m = await r.rpc(f, null)
-                assert.deepStrictEqual(m.output, { err: 'unknown error' }, f)
+                assert.deepStrictEqual(m.output, out, f)
                 assert.strictEqual(m.reject, true, f)
             }
             let ok = await r.rpc('add', { p1: 1, p2: 2 })
@@ -658,6 +666,33 @@ describe('api-server', function() {
             await assertNoUnhandled()
         })
 
+        //_id為極深之巢狀結構: JSON.parse可解析(解析不遞迴), JSON.stringify卻拋RangeError, 備援回覆再序列化同一_id亦拋錯; 訊息約10KB, 遠低於接收上限
+        //V8 14(Node 26)起純巢狀陣列之序列化不再因深度拋錯, 故_id另帶一個非函數之toJSON鍵, 使其走遞迴序列化路徑; 前提於案內斷言
+        let deepIds = [
+            ['一般函數', 'add', 'u'],
+            ['失敗之函數', 'boom', 'u'],
+            ['找不到之函數', 'nonexistent', 'u'],
+            ['getFuncs', 'getFuncs', 'u'],
+            ['驗證失敗之token', 'add', 'bad'],
+        ]
+        deepIds.forEach(function([name, func, token]) {
+            it(`R6: _id為極深之巢狀結構(${name})時, 回覆不帶_id之固定錯誤恰一則, 不產生未處理rejection, 其後呼叫正常`, async function() {
+                let l = await lib({ funcs: makeFuncs(), authenticate: (tk) => tk === 'u' })
+                let r = await raw(l)
+                let idText = `{"toJSON":0,"d":${'['.repeat(5000)}${']'.repeat(5000)}}`
+                assert.throws(() => JSON.stringify(JSON.parse(idText)), RangeError, '前提: 本引擎無法再序列化此_id')
+                r.send(`{"token":"${token}","func":"${func}","_id":${idText},"input":{"p1":1,"p2":2}}`)
+                let ok = await r.rpc('add', { p1: 2, p2: 3 }, 'u')
+                assert.strictEqual(ok.output, 5)
+                await waitUntil(() => r.msgs.length >= 2, 'the fallback reply')
+                let fb = r.msgs.filter(function(m) {
+                    return m._id === undefined
+                })
+                assert.deepStrictEqual(fb, [{ output: { err: 'can not serialize output' }, reject: true }])
+                await assertNoUnhandled()
+            })
+        })
+
         it('R6: 回覆送出時socket.io拋錯, 以console.log記錄(不含token與輸入), 不產生未處理rejection, 其後呼叫正常', async function() {
             let l = await lib({ funcs: makeFuncs() })
             let r = await raw(l)
@@ -883,13 +918,46 @@ describe('api-server', function() {
             assert.strictEqual(m.output, 3)
         })
 
-        let optBad = [['undefined', undefined], ['null', null], ['陣列', []], ['字串', 'x'], ['函數', function() {}]]
+        let optBad = [['陣列', []], ['字串', 'x'], ['函數', function() {}], ['數字', 5], ['true', true], ['Map', new Map()], ['類別實例', new (class Foo {})()]]
         optBad.forEach(function([name, v]) {
             it(`RA: opt為${name}(非一般物件)時拋錯`, function() {
                 assert.throws(function() {
                     new WComorSocketioServer(v)
                 }, { message: 'invalid opt: must be a readable object' })
             })
+        })
+
+        //dspec V4: undefined、null視為未給, 各鍵取預設(改前: 拋invalid opt)
+        let optAbsent = [['未給(無引數)', []], ['undefined', [undefined]], ['null', [null]]]
+        optAbsent.forEach(function([name, args]) {
+            it(`RA: opt為${name}時視為未給, 各鍵取預設(port 8080、函數名單為空、不驗證), 可連線`, async function() {
+                let port = await findFreePort(BASE)
+                let spy = spyHapiServer(port)
+                try {
+                    new WComorSocketioServer(...args)
+                }
+                finally {
+                    spy.restore()
+                }
+                assert.strictEqual(spy.calls.length, 1)
+                assert.strictEqual(spy.calls[0].port, 8080)
+                let server = spy.servers[0]
+                await waitListening(server)
+                libs.push({ stop: () => stopHapi(server) })
+                let r = await raw({ url: `http://${HOST}:${port}` })
+                let g = await r.rpc('getFuncs', null)
+                assert.deepStrictEqual(g.output, { sys: 'sys', funcs: [] })
+                await assertNoUnhandled()
+            })
+        })
+
+        it('RA: opt為原型為null之物件時視為一般物件, 可建立並呼叫', async function() {
+            let o = Object.create(null)
+            o.funcs = makeFuncs()
+            let l = await lib(o)
+            let r = await raw(l)
+            let m = await r.rpc('add', { p1: 1, p2: 2 })
+            assert.strictEqual(m.output, 3)
         })
 
         let revoked = Proxy.revocable({}, {})
@@ -1370,6 +1438,265 @@ describe('api-server', function() {
                 await assertNoUnhandled()
             })
 
+        })
+
+    })
+
+
+    //callBoth, 同一函數以原生使用者端(取回覆之原始字串, 即連線上實際送出者)與本套件使用者端(取呼叫之Promise結果)各呼叫一次
+    async function callBoth(l, func) {
+        let r = await raw(l)
+        let m = await r.rpc(func, null)
+        let wire = r.raws.join('')
+        let wo = await new WComorSocketioClient({ url: l.url, ioSettings: { reconnection: false } })
+        let s = await Promise.race([
+            wo[func](null).then(
+                (v) => ({ state: 'resolved', v }),
+                (e) => ({ state: 'rejected', e }),
+            ),
+            new Promise((resolve) => setTimeout(() => resolve({ state: 'pending' }), 1500)),
+        ])
+        return { m, wire, s }
+    }
+
+
+    //assertNoLeak, 回覆之原始字串不含憑證原文、函數原始碼、stack
+    function assertNoLeak(wire) {
+        for (let t of ['pa55word', 'SRC-MARK', 'STACK-MARK', '"stack"', '\\n    at ']) {
+            assert.strictEqual(wire.includes(t), false, `wire含${t}: ${wire}`)
+        }
+    }
+
+
+    describe('R14 函數拋錯或拒絕時之回覆以cvErr產生(不含憑證、函數原始碼、stack)', function() {
+
+        //thrownSource, 原始碼含SRC-MARK, 供驗證不送出函數原始碼
+        function thrownSource() {
+            /* SRC-MARK */
+            return 1
+        }
+
+        let withStack = (e) => {
+            e.stack = 'STACK-MARK\n    at secret (file:1:1)'
+            return e
+        }
+        let withProps = (msg, props) => withStack(Object.assign(new Error(msg), props))
+        let CRED = 'connect mongodb://user:pa55word@db.local/x'
+        let MASKED = 'connect mongodb://***@db.local/x'
+
+        //列: [案名, 函數丟出之值, 回覆之output]; 預期值為規格(任務表列)與wsemi cvErr之JSDoc規則
+        let rows = [
+            //表列: 函數
+            ['函數', thrownSource, { err: '[Function]' }],
+            ['類別', class K {
+                m() {
+                    return 'SRC-MARK'
+                }
+            }, { err: '[Function]' }],
+            ['message為函數之物件', { message: thrownSource }, { err: '[Function]' }],
+            //表列: 含憑證之訊息
+            ['含憑證之Error', withStack(new Error(CRED)), { err: MASKED, name: 'Error' }],
+            ['含憑證之字串', CRED, { err: MASKED }],
+            ['含憑證之message物件', { message: CRED }, { err: MASKED }],
+            ['含憑證之code', withProps('c', { code: CRED }), { err: 'c', name: 'Error', code: MASKED }],
+            ['鍵名為password之物件', { password: 'pa55word' }, { err: '{"password":"***"}' }],
+            //表列: 帶字串message之非錯誤物件
+            ['帶字串message之非錯誤物件', { message: 'm', code: 'E1' }, { err: 'm' }],
+            //表列: 無效之code
+            ['code為空字串', withProps('x', { code: '' }), { err: 'x', name: 'Error' }],
+            ['code為NaN', withProps('x', { code: NaN }), { err: 'x', name: 'Error' }],
+            ['code為Infinity', withProps('x', { code: Infinity }), { err: 'x', name: 'Error' }],
+            //表列: 他realm之錯誤
+            ['他realm之RangeError', vm.runInNewContext('new RangeError("rv")'), { err: 'rv', name: 'RangeError' }],
+            //表列: 其餘不變(Error、字串、一般物件、undefined、null、BigInt、Symbol另見R2)
+            ['帶code 0之Error', withProps('z', { code: 0 }), { err: 'z', name: 'Error', code: 0 }],
+            ['帶code字串之子類別錯誤', withStack(Object.assign(new (class MyErr extends Error {})('s'), { code: 'E_SUB' })), { err: 's', name: 'Error', code: 'E_SUB' }],
+            ['數字5', 5, { err: '5' }],
+            ['數字0', 0, { err: '0' }],
+            ['true', true, { err: 'true' }],
+            ['false', false, { err: 'false' }],
+            ['陣列', [1, 2], { err: '[1,2]' }],
+            ['類別實例', new (class Foo {
+                constructor() {
+                    this.a = 1
+                }
+            })(), { err: '{"a":1}' }],
+            //cvErr之其餘行為(任務表未列而與改前不同者, 見README行為變更)
+            ['name為空字串之Error', Object.assign(new Error('nm'), { name: '' }), { err: 'nm' }],
+            ['name非字串之Error', Object.assign(new Error('nn'), { name: 5 }), { err: 'nn' }],
+            ['message非字串之Error', Object.assign(new Error('a'), { message: 5 }), { err: 'Error', name: 'Error' }],
+            ['message與name皆空之Error', Object.assign(new Error(''), { name: '' }), { err: 'unknown error' }],
+            ['空字串', '', { err: 'unknown error' }],
+            ['NaN', NaN, { err: 'NaN' }],
+            ['Infinity', Infinity, { err: 'Infinity' }],
+            ['message為空字串之物件', { message: '', code: 'E1' }, { err: 'unknown error' }],
+            ['message為數字之物件', { message: 7 }, { err: '7' }],
+            ['message為null之物件', { message: null }, { err: 'null' }],
+            ['只有cause之物件', { cause: new Error('why') }, { err: 'why' }],
+            ['巢狀BigInt之物件', { v: 10n }, { err: '{"v":"10"}' }],
+            ['深層物件', { a: { b: { c: { d: { e: { f: { g: 1 } } } } } } }, { err: '{"a":{"b":{"c":{"d":{"e":{"f":"[Deep]"}}}}}}' }],
+            ['Date', new Date(Date.UTC(2020, 0, 2, 3, 4, 5)), { err: '2020-01-02T03:04:05.000Z' }],
+            ['RegExp', /ab/g, { err: '/ab/g' }],
+            ['Map', new Map([['k', 1]]), { err: '[object Map]' }],
+            ['Set', new Set([1]), { err: '[object Set]' }],
+            ['Buffer', Buffer.from('hi'), { err: '[Binary 2 bytes]' }],
+            ['toJSON回傳undefined之物件', { toJSON: () => undefined }, { err: 'unknown error' }],
+            ['toJSON回傳字串之物件', { toJSON: () => 'J' }, { err: 'J' }],
+        ]
+
+        rows.forEach(function([name, thrown, out]) {
+            it(`R14: 函數拒絕${name}時回覆之output為${JSON.stringify(out)}, 使用者端以該err reject, 不含憑證、原始碼、stack`, async function() {
+                let l = await lib({ funcs: { boom: () => Promise.reject(thrown) } })
+                let { m, wire, s } = await callBoth(l, 'boom')
+                assert.deepStrictEqual(m.output, out)
+                assert.strictEqual(m.reject, true)
+                assert.strictEqual(s.state, 'rejected')
+                assert.strictEqual(s.e.code, 'W_COMOR_REMOTE_ERROR')
+                assert.strictEqual(s.e.message, out.err)
+                assert.strictEqual(s.e.remoteName, out.name)
+                assert.strictEqual(s.e.remoteCode, out.code)
+                assertNoLeak(wire)
+                await assertNoUnhandled()
+            })
+        })
+
+        it('R14: 函數同步拋出函數時, 回覆為{ err: \'[Function]\' }', async function() {
+            let l = await lib({
+                funcs: {
+                    boom: () => {
+                        throw thrownSource
+                    },
+                },
+            })
+            let { m, wire } = await callBoth(l, 'boom')
+            assert.deepStrictEqual(m.output, { err: '[Function]' })
+            assertNoLeak(wire)
+            await assertNoUnhandled()
+        })
+
+        it('R14: filterFuncs拒絕含憑證之錯誤時, getFuncs與呼叫之回覆皆遮蔽憑證', async function() {
+            let l = await lib({
+                funcs: makeFuncs(),
+                filterFuncs: () => Promise.reject(withStack(new Error(CRED))),
+            })
+            let r = await raw(l)
+            let g = await r.rpc('getFuncs', null)
+            let m = await r.rpc('add', { p1: 1, p2: 2 })
+            assert.deepStrictEqual(g.output, { err: MASKED, name: 'Error' })
+            assert.deepStrictEqual(m.output, { err: MASKED, name: 'Error' })
+            assert.strictEqual(g.reject && m.reject, true)
+            assertNoLeak(r.raws.join(''))
+            await assertNoUnhandled()
+        })
+
+    })
+
+
+    describe('R15 函數輸出無法傳輸時回可辨識之拒絕, 使用者端不懸置', function() {
+
+        let OUT = { err: 'can not serialize output' }
+
+        //列: [案名, 函數回傳之值]; 改前: 函數、Symbol、toJSON回傳undefined者回覆缺output鍵而使用者端永遠等待
+        let rows = [
+            ['函數', () => 'SRC-MARK'],
+            ['類別', class K {
+                m() {
+                    return 'SRC-MARK'
+                }
+            }],
+            ['Symbol', Symbol('s')],
+            ['toJSON回傳undefined之物件', { toJSON: () => undefined }],
+            ['toJSON回傳函數之物件', { toJSON: () => () => 'SRC-MARK' }],
+            ['BigInt', 10n],
+            ['含BigInt之物件', { n: 10n }],
+            ['循環參照', (() => {
+                let o = {}
+                o.self = o
+                return o
+            })()],
+            ['toJSON拋錯之物件', {
+                toJSON: () => {
+                    throw new Error('toJSON boom')
+                },
+            }],
+        ]
+
+        rows.forEach(function([name, v]) {
+            it(`R15: 函數回傳${name}時回覆{ err: 'can not serialize output' }與reject旗標, 使用者端reject而不懸置`, async function() {
+                let l = await lib({ funcs: { out: () => Promise.resolve(v) } })
+                let { m, wire, s } = await callBoth(l, 'out')
+                assert.deepStrictEqual(m.output, OUT)
+                assert.strictEqual(m.reject, true)
+                assert.strictEqual(s.state, 'rejected', `state=${s.state}`)
+                assert.strictEqual(s.e.code, 'W_COMOR_REMOTE_ERROR')
+                assert.strictEqual(s.e.message, 'can not serialize output')
+                assert.strictEqual(s.e.remoteName, undefined)
+                assert.strictEqual(s.e.remoteCode, undefined)
+                assertNoLeak(wire)
+                await assertNoUnhandled()
+            })
+        })
+
+        //列: [案名, 函數回傳之值, 回覆之output]; 可傳輸者原樣(undefined轉null, 改前亦同)
+        let kept = [
+            ['undefined', undefined, null],
+            ['null', null, null],
+            ['含函數屬性之物件', { a: 1, f: () => 1 }, { a: 1 }],
+            ['陣列內含函數', [1, () => 1], [1, null]],
+            ['toJSON回傳值之物件', { toJSON: () => 'J' }, 'J'],
+            ['toJSON回傳null之物件', { toJSON: () => null }, null],
+            ['toJSON回傳false之物件', { toJSON: () => false }, false],
+            ['Date', new Date(Date.UTC(2020, 0, 2, 3, 4, 5)), '2020-01-02T03:04:05.000Z'],
+            ['NaN', NaN, null],
+            ['0', 0, 0],
+            ['空字串', '', ''],
+        ]
+        kept.forEach(function([name, v, out]) {
+            it(`R15: 函數回傳${name}時回覆之output為${JSON.stringify(out)}且不帶reject, 使用者端resolve`, async function() {
+                let l = await lib({ funcs: { out: () => Promise.resolve(v) } })
+                let { m, s } = await callBoth(l, 'out')
+                assert.strictEqual(Object.hasOwn(m, 'output'), true)
+                assert.deepStrictEqual(m.output, out)
+                assert.strictEqual(Object.hasOwn(m, 'reject'), false)
+                assert.strictEqual(s.state, 'resolved')
+                assert.deepStrictEqual(s.v, out)
+                await assertNoUnhandled()
+            })
+        })
+
+        it('R15: 一般物件(無toJSON)之回傳值原樣交傳輸層, 本套件不另行序列化', async function() {
+            //任務表列「其餘不變」: 只有函數、Symbol、toJSON者需預先判定, 其餘回傳值僅由傳輸層序列化
+            let marker = { a: 1 }
+            let n = 0
+            let orig = JSON.stringify
+            let l = await lib({ funcs: { out: () => Promise.resolve(marker) } })
+            JSON.stringify = function(v, ...args) {
+                if (v === marker) {
+                    n++
+                }
+                return orig.call(this, v, ...args)
+            }
+            try {
+                let { m, s } = await callBoth(l, 'out')
+                assert.deepStrictEqual(m.output, { a: 1 })
+                assert.strictEqual(s.state, 'resolved')
+            }
+            finally {
+                JSON.stringify = orig
+            }
+            assert.strictEqual(n, 0)
+            await assertNoUnhandled()
+        })
+
+        it('R15: 無法傳輸之回覆後, 同一連線之其後呼叫仍正常', async function() {
+            let l = await lib({ funcs: { out: () => Promise.resolve(() => 1), add: ({ p1, p2 }) => Promise.resolve(p1 + p2) } })
+            let r = await raw(l)
+            let m1 = await r.rpc('out', null)
+            let m2 = await r.rpc('add', { p1: 1, p2: 2 })
+            assert.deepStrictEqual(m1.output, OUT)
+            assert.strictEqual(m2.output, 3)
+            assert.strictEqual(m2.reject, undefined)
+            await assertNoUnhandled()
         })
 
     })
