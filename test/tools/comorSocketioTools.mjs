@@ -1,4 +1,5 @@
 //測試輔助: 本機伺服器(只連127.0.0.1, 不外連)、Hapi.server之記錄替身、原生socket.io使用者端、未處理rejection收集器、使用者端內部狀態之攔截器
+import assert from 'assert/strict'
 import net from 'net'
 import http from 'http'
 import Hapi from '@hapi/hapi'
@@ -9,6 +10,25 @@ import { io as ioClient, Socket as IoSocket } from 'socket.io-client'
 
 //HOST, 測試一律只綁本機回送位址
 export let HOST = '127.0.0.1'
+
+
+//TAG, 伺服器端之診斷標籤; NOAUTH_MSG, 未設驗證之提示(逐字)
+export let TAG = 'w-comor-socketio WComorSocketioServer'
+export let NOAUTH_MSG = `[${TAG}] no verification is set, anyone who can connect can use this service; set opt.authenticate to require it`
+
+
+//muteNoAuth, 濾掉恰為未設驗證提示之console.warn(未給authenticate之案各輸出一行), 其餘照常輸出; 回傳還原函數
+export function muteNoAuth() {
+    let orig = console.warn
+    console.warn = function(...args) {
+        if (args[0] !== NOAUTH_MSG) {
+            orig.apply(console, args)
+        }
+    }
+    return function() {
+        console.warn = orig
+    }
+}
 
 
 export function wait(ms) {
@@ -30,7 +50,7 @@ export async function yieldLoop() {
 
 
 //waitUntil, 以可觀察條件同步(輪詢條件函數, 逾時拋錯), 不以固定延時後即斷言
-export async function waitUntil(fn, msg, ms = 3000) {
+export async function waitUntil(fn, msg, ms = 15000) {
     let t0 = Date.now()
     while (!fn()) {
         if (Date.now() - t0 > ms) {
@@ -105,26 +125,24 @@ export async function stopHapi(server) {
 }
 
 
-//startLib, 以測試用埠啟動本套件伺服器(內建hapi伺服器, port由替身強制為本機測試埠), 回傳{ server, port, url, spy, stop }
-export async function startLib(WComorSocketioServer, base, opt) {
-    let port = await findFreePort(base)
-    let spy = spyHapiServer(port)
+//startLib, 啟動本套件伺服器(內建hapi伺服器), 等其開始監聽, 回傳{ server, port, url, spy, close, stop }; port由替身強制為0(系統配發)並只綁本機位址, 故不必由opt給
+export async function startLib(WComorSocketioServer, opt) {
+    let spy = spyHapiServer(0)
+    let pm = null
     try {
-        new WComorSocketioServer(opt)
+        pm = new WComorSocketioServer(opt)
     }
     finally {
         spy.restore()
     }
-    let server = spy.servers[0]
-    await waitListening(server)
+    let srv = await pm
     return {
-        server,
-        port,
-        url: `http://${HOST}:${port}`,
+        server: spy.servers[0],
+        port: srv.port,
+        url: `http://${HOST}:${srv.port}`,
         spy,
-        stop: async function() {
-            await stopHapi(server)
-        },
+        close: srv.close,
+        stop: srv.close,
     }
 }
 
@@ -160,7 +178,7 @@ export async function openRaw(url, ioOpt = {}) {
     }
 
     //waitMsg, 等符合條件之回覆
-    api.waitMsg = async function(pred, ms = 2000) {
+    api.waitMsg = async function(pred, ms = 15000) {
         let hit = null
         await waitUntil(function() {
             hit = msgs.find(function(m) {
@@ -173,7 +191,7 @@ export async function openRaw(url, ioOpt = {}) {
 
     //rpc, 送出一次呼叫並等其回覆
     let n = 0
-    api.rpc = async function(func, input, token = '*', ms = 2000) {
+    api.rpc = async function(func, input, token = '*', ms = 15000) {
         n++
         let _id = `id-${n}`
         api.send({ token, _id, func, input })
@@ -183,6 +201,45 @@ export async function openRaw(url, ioOpt = {}) {
     }
 
     return api
+}
+
+
+//assertFail, 伺服器端固定訊息之失敗回覆: output只有固定訊息, 且reject旗標恰為true; msg須有預設, 以undefined傳給assert者於不相符時只得到引數型別之錯誤而看不到差異
+export function assertFail(m, err, msg = 'reply of a refused call') {
+    assert.deepEqual(m.output, { err }, msg)
+    assert.equal(m.reject, true, msg)
+}
+
+
+//rejectOf, 取得建構所回傳Promise之拒絕值: fn同步拋錯、未回傳Promise或未被拒絕者皆使該案失敗
+export async function rejectOf(fn) {
+    let pm = fn()
+    assert.equal(pm instanceof Promise, true, 'must return a Promise')
+    return pm.then(function() {
+        throw new Error('should be rejected')
+    }, function(err) {
+        return err
+    })
+}
+
+
+//settle, 等Promise落定, 逾時回pending(不以逾時拋錯, 使永懸以斷言失敗呈現); 預設之上限僅防懸置, 斷言「不落定」者自給較短之ms
+export function settle(p, ms = 15000) {
+    let t = null
+    return Promise.race([
+        p.then(function(v) {
+            return { state: 'resolved', v }
+        }, function(e) {
+            return { state: 'rejected', e }
+        }),
+        new Promise(function(resolve) {
+            t = setTimeout(function() {
+                resolve({ state: 'pending' })
+            }, ms)
+        }),
+    ]).finally(function() {
+        clearTimeout(t)
+    })
 }
 
 
@@ -282,9 +339,9 @@ export async function startFixture(base, handler) {
         sockets: [],
         received: [], //收到之請求(已解析)
         handler,
-        //reply, 回覆
+        //reply, 回覆(形狀同本套件伺服器: 只有_id、output與extra所給之reject)
         reply: function(socket, req, output, extra = {}) {
-            socket.send(JSON.stringify(Object.assign({ token: req.token, _id: req._id, func: req.func, output }, extra)))
+            socket.send(JSON.stringify(Object.assign({ _id: req._id, output }, extra)))
         },
         close: async function() {
             io.close()
@@ -333,24 +390,30 @@ export async function occupyPort() {
 }
 
 
-//mkSink, 收集器, 供傳入opt.funLog: 記錄每次呼叫之訊息與資訊, waitFor(n)於收到至少n則時resolve(逾時即reject, 以事件同步不以延時)
+//mkSink, 收集器, 供傳入opt.funLog: 記錄每次呼叫之訊息、資訊、錯誤與引數個數, waitFor(n)於收到至少n則時resolve(逾時即reject, 以事件同步不以延時)
 export function mkSink() {
     let msgs = []
     let infos = []
+    let errs = []
+    let counts = []
     let waiters = []
     return {
         msgs,
         infos,
-        fn: function(msg, info) {
-            msgs.push(msg)
-            infos.push(info)
+        errs,
+        counts,
+        fn: function(...args) {
+            msgs.push(args[0])
+            infos.push(args[1])
+            errs.push(args[2])
+            counts.push(args.length)
             waiters.slice().forEach(function(w) {
                 if (msgs.length >= w.n) {
                     w.resolve()
                 }
             })
         },
-        waitFor: function(n, ms = 4000) {
+        waitFor: function(n, ms = 15000) {
             if (msgs.length >= n) {
                 return Promise.resolve()
             }
@@ -372,14 +435,14 @@ export function mkSink() {
 }
 
 
-//mockWarn, 暫時把console.warn換成收集器(不輸出), 供斷言未給funLog時之回報出口; waitFor(n)同mkSink
+//mockWarn, 暫時把console.warn換成收集器(不輸出), 供斷言未給funLog時之回報出口; msgs、infos、counts與waitFor(n)同mkSink
 export function mockWarn() {
     let sink = mkSink()
     let orig = console.warn
-    console.warn = function(m) {
-        sink.fn(String(m))
-    }
+    console.warn = sink.fn
     return {
+        infos: sink.infos,
+        counts: sink.counts,
         msgs: sink.msgs,
         waitFor: sink.waitFor,
         restore: function() {
@@ -389,28 +452,24 @@ export function mockWarn() {
 }
 
 
-//fakeHapiServer, 暫時把Hapi.server換成替身(不綁埠): listener為未監聽之http伺服器(供socket.io掛上), 記錄route之呼叫; 用於測試獨立啟動路徑之失敗(替身之register、route、start可指定失敗)
-//opt.registerError、opt.routeError、opt.startError: 有此自有屬性時, 對應方法拒絕或拋出該值
+//fakeHapiServer, 暫時把Hapi.server換成替身(不綁埠): listener為未監聽之http伺服器(供socket.io掛上), 記錄ext與stop之呼叫; 用於測試獨立啟動路徑之失敗(替身之start可指定失敗). 本服務不加入路由, 故不提供register與route
+//opt.startError: 有此自有屬性時, start拒絕為該值; opt.listener: 改用所給之listener
 export function fakeHapiServer(opt = {}) {
     let orig = Hapi.server
     let servers = []
     Hapi.server = function(cfg) {
         let s = {
             cfg,
-            listener: http.createServer(),
-            routes: [],
+            listener: Object.hasOwn(opt, 'listener') ? opt.listener : http.createServer(),
+            exts: [],
+            stops: [],
             started: false,
-            info: { uri: 'http://fake.invalid' },
-            register: async function() {
-                if (Object.hasOwn(opt, 'registerError')) {
-                    throw opt.registerError
-                }
+            info: { uri: 'http://fake.invalid', port: 12345 },
+            ext: function(...args) {
+                this.exts.push(args)
             },
-            route: function(r) {
-                if (Object.hasOwn(opt, 'routeError')) {
-                    throw opt.routeError
-                }
-                this.routes.push(r)
+            stop: async function(...args) {
+                this.stops.push(args)
             },
             start: async function() {
                 if (Object.hasOwn(opt, 'startError')) {
@@ -431,12 +490,17 @@ export function fakeHapiServer(opt = {}) {
 }
 
 
-//fakeExternalHapi, 外部hapi伺服器之替身(只含本服務會用到之start與listener): start拒絕為opt.startError(有此自有屬性時), 否則記錄started
+//fakeExternalHapi, 外部hapi伺服器之替身(只含本服務會用到之start、ext與listener, 另記錄stop是否被呼叫): start拒絕為opt.startError(有此自有屬性時), 否則記錄started
 export function fakeExternalHapi(opt = {}) {
     return {
         listener: http.createServer(),
         started: false,
-        info: { uri: 'http://fake.invalid' },
+        stops: 0,
+        info: { uri: 'http://fake.invalid', port: 23456 },
+        ext: function() {},
+        stop: async function() {
+            this.stops++
+        },
         start: async function() {
             if (Object.hasOwn(opt, 'startError')) {
                 throw opt.startError

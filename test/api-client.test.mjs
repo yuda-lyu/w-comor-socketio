@@ -1,29 +1,19 @@
 //使用者端(WComorSocketioClient)之opt讀取、呼叫失敗、斷線與重連、函數名稱綁定之測試: 以真實socket.io連線(夾具伺服器或本套件伺服器), 只連127.0.0.1
-//規則帳本: sgud/rule/rulebook.md; 需求代號C1~C10、RN1見該檔
+//規則帳本: sgud/rule/rulebook.md; 需求代號C1~C10、RN1見該檔; 連線目標之拒絕、取得名單失敗之通知、遠端錯誤之訊息見api-client-guard.test.mjs, 關閉見api-close.test.mjs
 import assert from 'assert'
-import { io as ioClient, Socket as IoSocket, Manager } from 'socket.io-client'
+import { io as ioClient, Socket as IoSocket } from 'socket.io-client'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorSocketioClient from '../src/WComorSocketioClient.mjs'
 import WComorSocketioServer from '../src/WComorSocketioServer.mjs'
-import { wait, waitUntil, yieldLoop, findFreePort, startLib, startFixture, watchUnhandled, spyClientInternals } from './tools/comorSocketioTools.mjs'
+import { wait, waitUntil, yieldLoop, findFreePort, startLib, startFixture, watchUnhandled, spyClientInternals, muteNoAuth, settle } from './tools/comorSocketioTools.mjs'
+import { noNet } from './tools/caseHelper.mjs'
+import { useNetGuard } from './tools/netGuard.mjs'
+
+
+useNetGuard()
 
 
 let BASE = 8751 //本檔測試埠之基準(8000以上, 與他檔錯開)
-
-
-//settle, 等Promise落定, 逾時回pending(不以逾時拋錯, 使修前版之永懸以斷言失敗呈現)
-function settle(p, ms = 1500) {
-    return Promise.race([
-        p.then(function(v) {
-            return { state: 'resolved', v }
-        }, function(e) {
-            return { state: 'rejected', e }
-        }),
-        wait(ms).then(function() {
-            return { state: 'pending' }
-        }),
-    ])
-}
 
 
 //RECONN, 快速重連之ioSettings(有限次數, 使測試結束後不再有計時器)
@@ -49,6 +39,15 @@ describe('api-client', function() {
     let fxs = [] //夾具伺服器, afterEach關閉
     let libs = [] //本套件伺服器, afterEach關閉
     let w = null //未處理rejection收集器
+    let unmute = null //還原console.warn(濾掉未設驗證之提示)
+
+    before(function() {
+        unmute = muteNoAuth()
+    })
+
+    after(function() {
+        unmute()
+    })
 
     async function fixture(handler = defaultHandler) {
         let fx = await startFixture(BASE, handler)
@@ -57,7 +56,7 @@ describe('api-client', function() {
     }
 
     async function lib(opt) {
-        let l = await startLib(WComorSocketioServer, BASE, opt)
+        let l = await startLib(WComorSocketioServer, opt)
         libs.push(l)
         return l
     }
@@ -113,9 +112,15 @@ describe('api-client', function() {
         it('C1: opt被凍結且未給token與ioSettings時仍可連線(不寫回opt)', async function() {
             let fx = await fixture()
             let opt = Object.freeze({ url: fx.url })
-            let wo = await new WComorSocketioClient(opt)
-            let r = await wo.add({ p1: 1, p2: 2 })
-            assert.strictEqual(r, 3)
+            let pm = new WComorSocketioClient(opt)
+            try {
+                let wo = await pm
+                let r = await wo.add({ p1: 1, p2: 2 })
+                assert.strictEqual(r, 3)
+            }
+            finally {
+                await pm.close() //未給ioSettings者重連不限次數, 不關閉則夾具伺服器關閉後仍持續重連, 行程不會結束
+            }
         })
 
         it('C1: 連線後呼叫端之opt鍵值不變(未被補入預設值)', async function() {
@@ -173,10 +178,12 @@ describe('api-client', function() {
 
         let badIo = [['字串', 'x'], ['陣列', []], ['數字', 5]]
         badIo.forEach(function([name, v]) {
-            it(`C1: ioSettings為${name}(非一般物件)時視為未給, 仍可連線`, async function() {
+            it(`C1: ioSettings為${name}(給了而非一般物件)時以固定訊息reject, 不連線`, async function() {
                 let fx = await fixture()
                 let s = await settle(new WComorSocketioClient({ url: fx.url, ioSettings: v }))
-                assert.strictEqual(s.state, 'resolved')
+                assert.strictEqual(s.state, 'rejected')
+                assert.strictEqual(s.e.message, 'invalid opt.ioSettings: must be a plain object')
+                assert.strictEqual(fx.sockets.length, 0)
             })
         })
 
@@ -219,8 +226,7 @@ describe('api-client', function() {
             assert.strictEqual(s.state, 'rejected')
             assert.strictEqual(s.e.code, 'W_COMOR_INVALID_INPUT')
             assert.strictEqual(s.e instanceof Error, true)
-            assert.strictEqual(s.e.message.startsWith('can not send: add, '), true)
-            assert.strictEqual(s.e.message.includes('BigInt'), true)
+            assert.strictEqual(s.e.message, 'can not serialize input') //固定詞彙, 不含原生錯誤訊息
             await wait(100)
             assert.strictEqual(fx.received.length, n0, '無法序列化之輸入不得送出')
         })
@@ -236,24 +242,10 @@ describe('api-client', function() {
             assert.strictEqual(await wo.add({ p1: 3, p2: 4 }), 7)
         })
 
-        it('C2: 輸入之toJSON拋錯時以W_COMOR_INVALID_INPUT reject', async function() {
+        it('C2: 輸入之toJSON拋錯(Error、字串、物件)時以W_COMOR_INVALID_INPUT reject, 訊息為固定詞彙', async function() {
             let fx = await fixture()
             let wo = await new WComorSocketioClient({ url: fx.url, ioSettings: { reconnection: false } })
-            let bad = {
-                toJSON: function() {
-                    throw new Error('bad toJSON')
-                },
-            }
-            let s = await settle(wo.add(bad))
-            assert.strictEqual(s.state, 'rejected')
-            assert.strictEqual(s.e.code, 'W_COMOR_INVALID_INPUT')
-            assert.strictEqual(s.e.message, 'can not send: add, bad toJSON')
-        })
-
-        it('C2: 輸入之toJSON拋出無message之值(字串, 物件)時, 訊息之原生訊息部分為空字串, 不為undefined', async function() {
-            let fx = await fixture()
-            let wo = await new WComorSocketioClient({ url: fx.url, ioSettings: { reconnection: false } })
-            let thrown = ['boom-str', { code: 1 }]
+            let thrown = [new Error('bad toJSON'), 'boom-str', { code: 1 }]
             for (let v of thrown) {
                 let s = await settle(wo.add({
                     toJSON: function() {
@@ -262,7 +254,7 @@ describe('api-client', function() {
                 }))
                 assert.strictEqual(s.state, 'rejected')
                 assert.strictEqual(s.e.code, 'W_COMOR_INVALID_INPUT')
-                assert.strictEqual(s.e.message, 'can not send: add, ')
+                assert.strictEqual(s.e.message, 'can not serialize input')
             }
             assert.strictEqual(await wo.add({ p1: 1, p2: 2 }), 3)
         })
@@ -316,19 +308,34 @@ describe('api-client', function() {
             assert.strictEqual(await wo.und(null), null)
         })
 
-        it('C3: 回覆缺少output或缺少_id者不處理(呼叫維持等待)', async function() {
+        it('C3: 回覆缺少_id者不處理, 其後帶_id之回覆照常落定', async function() {
+            let fx = await fixture(function(socket, req, fx) {
+                if (req.func === 'getFuncs') {
+                    fx.reply(socket, req, { sys: 'sys', funcs: ['f'] })
+                }
+                else {
+                    socket.send(JSON.stringify({ output: 5 })) //缺_id
+                    fx.reply(socket, req, 6)
+                }
+            })
+            let wo = await new WComorSocketioClient({ url: fx.url, ioSettings: { reconnection: false } })
+            assert.strictEqual(await wo.f(null), 6)
+        })
+
+        it('C3: 回覆帶_id而缺少output者不是有效之回覆, 該次呼叫失敗而不永遠等待', async function() {
             let fx = await fixture(function(socket, req, fx) {
                 if (req.func === 'getFuncs') {
                     fx.reply(socket, req, { sys: 'sys', funcs: ['f'] })
                 }
                 else {
                     socket.send(JSON.stringify({ token: req.token, _id: req._id, func: req.func })) //缺output
-                    socket.send(JSON.stringify({ output: 5 })) //缺_id
                 }
             })
             let wo = await new WComorSocketioClient({ url: fx.url, ioSettings: { reconnection: false } })
-            let s = await settle(wo.f(null), 400)
-            assert.strictEqual(s.state, 'pending')
+            let s = await settle(wo.f(null))
+            assert.strictEqual(s.state, 'rejected')
+            assert.strictEqual(s.e.code, 'W_COMOR_REMOTE_ERROR')
+            assert.strictEqual(s.e.message, 'invalid reply')
         })
 
         it('C3: 非物件之訊息(null, 5, 字串)與無法解析之訊息不影響使用者端', async function() {
@@ -407,17 +414,10 @@ describe('api-client', function() {
             assert.strictEqual(s.e.message.startsWith('can not serialize output'), true)
         })
 
-        it('C4: 無reject旗標之{ err }回覆(既有行為)以該物件resolve', async function() {
-            let fx = await fixture(function(socket, req, fx) {
-                if (req.func === 'getFuncs') {
-                    fx.reply(socket, req, { sys: 'sys', funcs: ['f'] })
-                }
-                else {
-                    fx.reply(socket, req, { err: 'can not find function' })
-                }
-            })
-            let wo = await new WComorSocketioClient({ url: fx.url, ioSettings: { reconnection: false } })
-            assert.deepStrictEqual(await wo.f(null), { err: 'can not find function' })
+        it('C4: 函數自己回傳{ err }時以該物件resolve(不以output.err推定失敗)', async function() {
+            let l = await lib({ funcs: { f: () => Promise.resolve({ err: 'x' }) } })
+            let wo = await new WComorSocketioClient({ url: l.url, ioSettings: { reconnection: false } })
+            assert.deepStrictEqual(await wo.f(null), { err: 'x' })
         })
 
         it('C4: filterFuncs過濾後無可用函數時, 使用者端之函數物件為空', async function() {
@@ -431,7 +431,7 @@ describe('api-client', function() {
             assert.deepStrictEqual(Object.keys(wl), [])
         })
 
-        it('C4: 回覆帶reject旗標而output無err時, 以空訊息之W_COMOR_REMOTE_ERROR reject', async function() {
+        it('C4: 回覆帶reject旗標而output無err時, 以訊息unknown error之W_COMOR_REMOTE_ERROR reject', async function() {
             let fx = await fixture(function(socket, req, fx) {
                 if (req.func === 'getFuncs') {
                     fx.reply(socket, req, { sys: 'sys', funcs: ['f'] })
@@ -444,7 +444,7 @@ describe('api-client', function() {
             let s = await settle(wo.f(null))
             assert.strictEqual(s.state, 'rejected')
             assert.strictEqual(s.e.code, 'W_COMOR_REMOTE_ERROR')
-            assert.strictEqual(s.e.message, '')
+            assert.strictEqual(s.e.message, 'unknown error')
         })
 
         it('C4: reject旗標須為true才視為拒絕("true"字串、1不算)', async function() {
@@ -469,12 +469,13 @@ describe('api-client', function() {
             let l = await lib({
                 funcs: { add: () => Promise.resolve(1) },
                 filterFuncs: (token, funcs) => token === 'bad' ? Promise.reject(new Error('filter down')) : Promise.resolve(funcs),
+                funLog: () => {},
             })
             let c = counters()
             let pm = new WComorSocketioClient(Object.assign({ url: l.url, token: 'bad', ioSettings: { reconnection: false } }, c.opt))
             await waitUntil(() => c.errors.length === 1, 'opt.error called')
             assert.strictEqual(c.errors[0].code, 'W_COMOR_REMOTE_ERROR')
-            assert.strictEqual(c.errors[0].message, 'filter down')
+            assert.strictEqual(c.errors[0].message, 'can not filter functions')
             let s = await settle(pm, 200)
             assert.strictEqual(s.state, 'pending', '取不到函數名稱時不resolve')
             await assertNoUnhandled()
@@ -491,13 +492,13 @@ describe('api-client', function() {
             let wo = await new WComorSocketioClient(Object.assign({ url: fx.url, ioSettings: RECONN }, c.opt))
             assert.deepStrictEqual([c.open, c.close, c.reconn], [1, 0, 0])
 
-            let s = await settle(wo.drop(null), 3000)
+            let s = await settle(wo.drop(null))
             assert.strictEqual(s.state, 'rejected')
             assert.strictEqual(s.e.code, 'W_COMOR_DISCONNECTED')
             assert.strictEqual(s.e.message, 'connection is closed before getting the reply')
 
             //N1: 重連成功時呼叫opt.reconn(socket.io-client v3起reconnect為Manager事件)
-            await waitUntil(() => c.reconn === 1 && c.open === 2, 'reconnected', 5000)
+            await waitUntil(() => c.reconn === 1 && c.open === 2, 'reconnected')
             assert.strictEqual(c.close, 1)
             assert.strictEqual(await wo.add({ p1: 1, p2: 2 }), 3)
             assert.strictEqual(c.errors.length, 0)
@@ -516,11 +517,11 @@ describe('api-client', function() {
                 }
             }
             wo = await new WComorSocketioClient(Object.assign({ url: fx.url, ioSettings: RECONN }, c.opt))
-            let inflight = settle(wo.drop(null), 3000)
+            let inflight = settle(wo.drop(null))
             let s = await inflight
             assert.strictEqual(s.state, 'rejected')
             assert.strictEqual(s.e.code, 'W_COMOR_DISCONNECTED')
-            let b = await settle(buffered, 3000)
+            let b = await settle(buffered)
             assert.strictEqual(b.state, 'resolved')
             assert.strictEqual(b.v, 15)
             await assertNoUnhandled()
@@ -538,9 +539,9 @@ describe('api-client', function() {
                 }
             }
             wo = await new WComorSocketioClient(Object.assign({ url: fx.url, ioSettings: RECONN }, c.opt))
-            let s1 = await settle(wo.drop(null), 3000)
+            let s1 = await settle(wo.drop(null))
             assert.strictEqual(s1.state, 'rejected')
-            let s2 = await settle(second, 3000)
+            let s2 = await settle(second)
             assert.strictEqual(s2.state, 'rejected')
             assert.strictEqual(s2.e.code, 'W_COMOR_DISCONNECTED')
             await assertNoUnhandled()
@@ -560,7 +561,7 @@ describe('api-client', function() {
             wo = await new WComorSocketioClient(Object.assign({ url: fx.url, ioSettings: { reconnectionDelay: 30, reconnectionDelayMax: 30, randomizationFactor: 0, reconnectionAttempts: 1 } }, c.opt))
             await fx.close() //伺服器關閉, 重連必失敗
             await waitUntil(() => buffered !== null, 'close callback')
-            let b = await settle(buffered, 4000)
+            let b = await settle(buffered)
             assert.strictEqual(b.state, 'rejected')
             assert.strictEqual(b.e.code, 'W_COMOR_DISCONNECTED')
             assert.strictEqual(b.e.message, 'reconnection failed before getting the reply')
@@ -634,9 +635,9 @@ describe('api-client', function() {
             wo = await new WComorSocketioClient(Object.assign({ url: fx.url, ioSettings: ABANDON }, c.opt))
             await fx.close()
             await waitUntil(() => buffered !== null, 'close callback')
-            let b = await settle(buffered, 4000)
+            let b = await settle(buffered)
             assert.strictEqual(b.state, 'rejected') //至此reconnect_failed已處理
-            let late = await settle(wo.add({ p1: 3, p2: 4 }), 1500)
+            let late = await settle(wo.add({ p1: 3, p2: 4 }))
             assert.strictEqual(late.state, 'rejected')
             assert.strictEqual(late.e.code, 'W_COMOR_DISCONNECTED')
             assert.strictEqual(late.e.message, 'client is disconnected, can not call: add')
@@ -653,15 +654,15 @@ describe('api-client', function() {
                 inClose = wo.add({ p1: 1, p2: 1 })
             }
             wo = await new WComorSocketioClient(Object.assign({ url: fx.url, ioSettings: { reconnection: false } }, c.opt))
-            let s = await settle(wo.drop(null), 3000)
+            let s = await settle(wo.drop(null))
             assert.strictEqual(s.state, 'rejected')
             assert.strictEqual(s.e.code, 'W_COMOR_DISCONNECTED')
             assert.strictEqual(s.e.message, 'connection is closed before getting the reply')
-            let a = await settle(inClose, 1500)
+            let a = await settle(inClose)
             assert.strictEqual(a.state, 'rejected')
             assert.strictEqual(a.e.code, 'W_COMOR_DISCONNECTED')
             assert.strictEqual(a.e.message, 'client is disconnected, can not call: add')
-            let late = await settle(wo.add({ p1: 3, p2: 4 }), 1500)
+            let late = await settle(wo.add({ p1: 3, p2: 4 }))
             assert.strictEqual(late.state, 'rejected')
             assert.strictEqual(late.e.code, 'W_COMOR_DISCONNECTED')
             await assertNoUnhandled()
@@ -671,10 +672,10 @@ describe('api-client', function() {
             let fx = await fixture(kickHandler)
             let c = counters()
             let wo = await new WComorSocketioClient(Object.assign({ url: fx.url, ioSettings: RECONN }, c.opt))
-            let s = await settle(wo.kick(null), 3000)
+            let s = await settle(wo.kick(null))
             assert.strictEqual(s.state, 'rejected')
             assert.strictEqual(s.e.code, 'W_COMOR_DISCONNECTED')
-            let late = await settle(wo.add({ p1: 3, p2: 4 }), 1500)
+            let late = await settle(wo.add({ p1: 3, p2: 4 }))
             assert.strictEqual(late.state, 'rejected')
             assert.strictEqual(late.e.code, 'W_COMOR_DISCONNECTED')
             await wait(200)
@@ -695,7 +696,7 @@ describe('api-client', function() {
                 IoSocket.prototype.send = origSend
                 assert.strictEqual(s.state, 'rejected')
                 assert.strictEqual(s.e.code, 'W_COMOR_INVALID_INPUT')
-                assert.strictEqual(s.e.message, 'can not send: add, send boom')
+                assert.strictEqual(s.e.message, 'can not send: add') //固定詞彙, 不含原生錯誤訊息
                 assert.deepStrictEqual(spy.left(), { names: [], pendings: 0 })
                 assert.strictEqual(await wo.add({ p1: 1, p2: 2 }), 3)
             }
@@ -722,7 +723,7 @@ describe('api-client', function() {
             }
         }
 
-        it('C8: socket.io送出時拋出無message之值(非Error), 訊息之原生訊息部分為空字串, 且不影響其他等待回覆之呼叫與其監聽器', async function() {
+        it('C8: socket.io送出時拋出非Error之值, 訊息同為固定詞彙, 且不影響其他等待回覆之呼叫與其監聽器', async function() {
             let held = []
             let fx = await fixture(holdHandler(held))
             let spy = spyClientInternals()
@@ -740,7 +741,7 @@ describe('api-client', function() {
                 IoSocket.prototype.send = origSend
                 assert.strictEqual(s.state, 'rejected')
                 assert.strictEqual(s.e.code, 'W_COMOR_INVALID_INPUT')
-                assert.strictEqual(s.e.message, 'can not send: add, ')
+                assert.strictEqual(s.e.message, 'can not send: add')
                 let left = spy.left()
                 assert.strictEqual(left.pendings, 1, '只清除送出失敗者之登記, 等待回覆者之登記保留')
                 assert.strictEqual(left.names.length, 1, '只清除送出失敗者之監聽器, 等待回覆者之監聽器保留')
@@ -852,14 +853,14 @@ describe('api-client', function() {
                 let r = await settle(wo.bad(null))
                 assert.strictEqual(r.state, 'rejected')
                 assert.deepStrictEqual(spy.left(), { names: [], pendings: 0 }, '伺服器端reject後')
-                let d = await settle(wo.drop(null), 3000)
+                let d = await settle(wo.drop(null))
                 assert.strictEqual(d.state, 'rejected')
                 assert.deepStrictEqual(spy.left(), { names: [], pendings: 0 }, '連線中斷後')
-                await waitUntil(() => c.open === 2, 'reconnected', 5000)
+                await waitUntil(() => c.open === 2, 'reconnected')
                 assert.strictEqual(await wo.add(null), 3) //其前之取得函數名稱已先完成
                 await fx.close()
                 await waitUntil(() => c.close === 2, 'closed again')
-                let late = await settle(wo.add(null), 4000) //重連中(緩衝)或已放棄(立即失敗), 皆須reject
+                let late = await settle(wo.add(null)) //重連中(緩衝)或已放棄(立即失敗), 皆須reject
                 assert.strictEqual(late.state, 'rejected')
                 assert.deepStrictEqual(spy.left(), { names: [], pendings: 0 }, '重連放棄後')
             }
@@ -941,7 +942,7 @@ describe('api-client', function() {
             try {
                 let c = counters()
                 new WComorSocketioClient(Object.assign({ url: `http://127.0.0.1:${port}`, ioSettings: { reconnection: false } }, c.opt))
-                await waitUntil(() => c.errors.length >= 1, 'opt.error called on connection failure', 5000)
+                await waitUntil(() => c.errors.length >= 1, 'opt.error called on connection failure')
                 await yieldLoop()
                 assert.strictEqual(c.errors.length, 1, 'reconnection為false時只有一次連線嘗試')
                 assert.ok(c.errors[0] instanceof Error, 'opt.error須收到socket.io傳來之Error')
@@ -994,7 +995,7 @@ describe('api-client', function() {
             try {
                 let c = counters()
                 new WComorSocketioClient(Object.assign({ url: fx.url, ioSettings: { reconnection: false } }, c.opt))
-                await waitUntil(() => c.errors.length >= 1, 'opt.error called on refused connection', 5000)
+                await waitUntil(() => c.errors.length >= 1, 'opt.error called on refused connection')
                 await yieldLoop()
                 assert.strictEqual(c.errors.length, 1)
                 assert.strictEqual(c.errors[0].message, 'denied by fixture')
@@ -1047,7 +1048,7 @@ describe('api-client', function() {
             s.io.on('reconnect', () => ev.push('manager:reconnect'))
             await new Promise((resolve) => s.once('connect', resolve))
             fx.sockets[0].conn.close()
-            await waitUntil(() => ev.includes('manager:reconnect'), 'manager reconnect', 5000)
+            await waitUntil(() => ev.includes('manager:reconnect'), 'manager reconnect')
             await wait(100)
             assert.deepStrictEqual(ev, ['manager:reconnect'])
             s.close()
@@ -1061,7 +1062,7 @@ describe('api-client', function() {
             let ev = []
             s.on('error', () => ev.push('socket:error'))
             s.on('connect_error', () => ev.push('socket:connect_error'))
-            await waitUntil(() => ev.length >= 1, 'connect_error', 5000)
+            await waitUntil(() => ev.length >= 1, 'connect_error')
             await wait(100)
             assert.deepStrictEqual(ev, ['socket:connect_error'])
             s.close()
@@ -1072,16 +1073,20 @@ describe('api-client', function() {
 
     describe('C6 伺服器端函數名稱之綁定(A類: CS4)', function() {
 
-        it('C6: funcs非陣列之訊息不綁定(不以字串之各字元當函數名稱)', async function() {
-            let fx = await fixture(function(socket, req, fx) {
-                if (req.func === 'getFuncs') {
-                    socket.send(JSON.stringify({ output: { sys: 'sys', funcs: 'abc' } }))
-                    socket.send(JSON.stringify({ output: { sys: 'sys', funcs: { 0: 'x' } } }))
-                    fx.reply(socket, req, { sys: 'sys', funcs: ['add'] })
-                }
-            })
-            let wo = await new WComorSocketioClient({ url: fx.url, ioSettings: { reconnection: false } })
-            assert.deepStrictEqual(Object.keys(wo), ['add'])
+        it('C6: 名單之funcs非陣列者不綁定(不以字串之各字元當函數名稱), 通知opt.error一次, 建構之Promise不落定', async function() {
+            for (let funcs of ['abc', { 0: 'x' }]) {
+                let fx = await fixture(function(socket, req, fx) {
+                    fx.reply(socket, req, { sys: 'sys', funcs })
+                })
+                let c = counters()
+                let pm = new WComorSocketioClient(Object.assign({ url: fx.url, ioSettings: { reconnection: false } }, c.opt))
+                await waitUntil(() => c.errors.length >= 1, 'opt.error called')
+                assert.strictEqual((await settle(pm, 100)).state, 'pending')
+                assert.strictEqual(c.errors.length, 1)
+                assert.strictEqual(c.errors[0].code, 'W_COMOR_REMOTE_ERROR')
+                assert.strictEqual(c.errors[0].message, 'unknown error')
+            }
+            await assertNoUnhandled()
         })
 
         it('C6: funcs內非字串或空字串之元素略過, 巢狀名稱依點號展開', async function() {
@@ -1167,8 +1172,6 @@ describe('api-client', function() {
         })
 
         let cases = [
-            ['url', 'a non-empty string', 'http://localhost:8080'],
-            ['ioSettings', 'a plain object', '{}'],
             ['open', 'a function', 'none'],
             ['close', 'a function', 'none'],
             ['error', 'a function', 'none'],
@@ -1188,17 +1191,13 @@ describe('api-client', function() {
                             logs.push({ msg, info })
                         },
                     }
-                    opt[key] = (key === 'url') ? 987654321 : 'SECRET-VALUE' //url之無效值須為非字串(字串即有效)
-                    if (key === 'ioSettings') {
-                        opt.ioSettings = 'SECRET-VALUE' //無效而取預設{}(會連線至夾具, 於finally關閉)
-                    }
+                    opt[key] = 'SECRET-VALUE'
                     new WComorSocketioClient(opt)
                     assert.deepStrictEqual(logs, [{
                         msg: `[${TAG}] invalid opt.${key}: must be ${desc}, using default ${defDesc}`,
                         info: { fn: TAG, reason: 'invalid', key },
                     }])
                     assert.strictEqual(JSON.stringify(logs).includes('SECRET'), false)
-                    assert.strictEqual(JSON.stringify(logs).includes('987654321'), false)
                 }
                 finally {
                     spy.closeAll()
@@ -1228,6 +1227,34 @@ describe('api-client', function() {
             }
         })
 
+        it('C9: debug為true時未宣告之鍵以固定詞彙提示, 本套件宣告之各鍵皆不提示', function() {
+            let logs = []
+            let spy = spyClientInternals()
+            try {
+                let f = () => {}
+                new WComorSocketioClient({
+                    url: 'http://127.0.0.1:1',
+                    token: 'tk',
+                    ioSettings: NO_CONNECT,
+                    open: f,
+                    close: f,
+                    error: f,
+                    reconn: f,
+                    debug: true,
+                    funLog: (msg, info) => logs.push({ msg, info }),
+                    ioSetting: {},
+                })
+                assert.deepStrictEqual(logs, [{
+                    msg: `[${TAG}] invalid opt.ioSetting: unknown option, ignored`,
+                    info: { fn: TAG, reason: 'unknown', key: 'ioSetting' },
+                }])
+            }
+            finally {
+                spy.closeAll()
+                spy.restore()
+            }
+        })
+
         it('C9: debug未給或非true時不警告', function() {
             let logs = []
             let funLog = function(msg) {
@@ -1235,9 +1262,9 @@ describe('api-client', function() {
             }
             let spy = spyClientInternals()
             try {
-                new WComorSocketioClient({ ioSettings: NO_CONNECT, url: 5, open: 5, funLog })
-                new WComorSocketioClient({ ioSettings: NO_CONNECT, url: 5, open: 5, funLog, debug: 'true' })
-                new WComorSocketioClient({ ioSettings: NO_CONNECT, url: 5, open: 5, funLog, debug: false })
+                new WComorSocketioClient({ ioSettings: NO_CONNECT, close: 'x', open: 5, funLog })
+                new WComorSocketioClient({ ioSettings: NO_CONNECT, close: 'x', open: 5, funLog, debug: 'true' })
+                new WComorSocketioClient({ ioSettings: NO_CONNECT, close: 'x', open: 5, funLog, debug: false })
                 assert.deepStrictEqual(logs, [])
             }
             finally {
@@ -1254,23 +1281,6 @@ describe('api-client', function() {
         let TOKEN_ERR = 'invalid opt.token: must be a non-empty well-formed string'
         let OPT_ERR = 'invalid opt: must be a readable object'
         let LONE = 'a' + String.fromCharCode(0xD800) //含孤立之代理碼元
-
-        //noNet, 把socket.io-client之Manager.open換成空函數: 使用者端若仍建立連線物件亦不發起任何網路連線(修前版會以預設url連localhost:8080)
-        async function noNet(fn) {
-            let orig = Manager.prototype.open
-            Manager.prototype.open = function() {
-                return this
-            }
-            let spy = spyClientInternals()
-            try {
-                await fn(spy)
-            }
-            finally {
-                spy.closeAll()
-                spy.restore()
-                Manager.prototype.open = orig
-            }
-        }
 
         //withCountingGetters, 在opt上為token以外之鍵掛計數之存取器, 供驗證token無效時不再讀其餘之鍵
         function withCountingGetters(base) {
@@ -1392,7 +1402,7 @@ describe('api-client', function() {
             })
         })
 
-        let goodTokens = [['中文', '使用者-甲'], ['只含空白', '  '], ['含空白', 'a b'], ['表情符號(成對代理碼元)', 'tk-' + String.fromCodePoint(0x1F511)], ['補充平面漢字', String.fromCodePoint(0x20BB7)]]
+        let goodTokens = [['中文', '使用者-甲'], ['只含空白', '  '], ['含空白', 'a b'], ['含NUL', 'a\u{0}b'], ['表情符號(成對代理碼元)', 'tk-' + String.fromCodePoint(0x1F511)], ['補充平面漢字', String.fromCodePoint(0x20BB7)]]
         goodTokens.forEach(function([name, v]) {
             it(`C10: token為${name}時原樣送出`, async function() {
                 let fx = await fixture()

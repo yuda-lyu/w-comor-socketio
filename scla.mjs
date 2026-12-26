@@ -3,7 +3,7 @@ import WComorSocketioClient from './src/WComorSocketioClient.mjs'
 
 let opt = {
     url: 'http://localhost:8080',
-    token: '*',
+    token: 'token-of-user',
     open: function() {
         console.log('client nodejs[port:8080]: open')
     },

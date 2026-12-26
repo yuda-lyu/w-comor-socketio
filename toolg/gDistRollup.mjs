@@ -13,12 +13,10 @@ rollupFiles({
     nameDistType: 'kebabCase',
     globals: {
         '@hapi/hapi': '@hapi/hapi',
-        '@hapi/inert': '@hapi/inert',
         'socket.io': 'socket.io',
     },
     external: [
         '@hapi/hapi',
-        '@hapi/inert',
         'socket.io',
     ],
 })

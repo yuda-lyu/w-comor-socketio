@@ -1,5 +1,5 @@
 //伺服器端(WComorSocketioServer)之遠端訊息、驗證、函數名單、port與opt之測試: 以真實socket.io連線(原生socket.io使用者端)送出遠端訊息, 只連127.0.0.1
-//規則帳本: sgud/rule/rulebook.md; 需求代號R1~R8、R14、R15、RA、RN8見該檔
+//規則帳本: sgud/rule/rulebook.md; 需求代號R1~R8、R14、R15、RA、RN8見該檔; 驗證與過濾之判定、診斷出口、大小上限等見api-server-guard.test.mjs, 關閉與啟動失敗後之卸下見api-close.test.mjs
 import assert from 'assert'
 import vm from 'vm'
 import Hapi from '@hapi/hapi'
@@ -7,12 +7,16 @@ import { Socket as ServerSocket } from 'socket.io'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorSocketioServer from '../src/WComorSocketioServer.mjs'
 import WComorSocketioClient from '../src/WComorSocketioClient.mjs'
-import { HOST, waitUntil, yieldLoop, findFreePort, spyHapiServer, waitListening, stopHapi, startLib, openRaw, watchUnhandled, occupyPort, mkSink, mockWarn, fakeHapiServer, fakeExternalHapi } from './tools/comorSocketioTools.mjs'
+import { HOST, TAG, NOAUTH_MSG, muteNoAuth, waitUntil, yieldLoop, spyHapiServer, stopHapi, startLib, openRaw, watchUnhandled, occupyPort, mkSink, mockWarn, fakeHapiServer, fakeExternalHapi, assertFail, rejectOf } from './tools/comorSocketioTools.mjs'
+import { useNetGuard } from './tools/netGuard.mjs'
 
 
-let BASE = 8651 //本檔測試埠之基準(8000以上, 與他檔錯開)
+useNetGuard()
+
+
 let TOKEN_MSG_FIXED = 'can not authenticate token'
 let FUNC_MSG_FIXED = 'can not find function' //與w-comor-hapi同詞彙
+let FILTER_MSG_FIXED = 'can not filter functions'
 let N_FUNCS = Object.keys(makeFuncs()).length - 1 //makeFuncs內之函數個數(notFn非函數, 不列入)
 
 
@@ -75,9 +79,18 @@ describe('api-server', function() {
     let raws = [] //本案開啟之原生使用者端, afterEach關閉
     let extServers = [] //本案建立之外部hapi伺服器, afterEach關閉
     let w = null //未處理rejection收集器
+    let unmute = null //還原console.warn(濾掉未設驗證之提示)
+
+    before(function() {
+        unmute = muteNoAuth()
+    })
+
+    after(function() {
+        unmute()
+    })
 
     async function lib(opt) {
-        let l = await startLib(WComorSocketioServer, BASE, opt)
+        let l = await startLib(WComorSocketioServer, opt)
         libs.push(l)
         return l
     }
@@ -147,14 +160,13 @@ describe('api-server', function() {
             })
         })
 
-        it('R1: 傳輸格式不變, 合法呼叫之回覆欄位為token,_id,func,output(不含input)', async function() {
+        it('R1: 回覆只含_id與output(失敗者另有reject), 不送回請求之token、func、input', async function() {
             let l = await lib({ funcs: makeFuncs() })
             let r = await raw(l)
             let m = await r.rpc('add', { p1: 1, p2: 2 }, 'tk')
-            assert.deepStrictEqual(Object.keys(m).sort(), ['_id', 'func', 'output', 'token'])
-            assert.strictEqual(m.token, 'tk')
-            assert.strictEqual(m.func, 'add')
-            assert.strictEqual(m.output, 3)
+            assert.deepStrictEqual(m, { _id: 'id-1', output: 3 })
+            let m2 = await r.rpc('zzz', { p1: 1, p2: 2 }, 'tk')
+            assert.deepStrictEqual(m2, { _id: 'id-2', output: { err: FUNC_MSG_FIXED }, reject: true })
         })
 
         it('R1: getFuncs回覆為{ sys, funcs }, 函數名稱依opt.funcs順序', async function() {
@@ -190,13 +202,12 @@ describe('api-server', function() {
                 let l = await lib({ funcs: fs })
                 let r = await raw(l)
                 let m = await r.rpc('x', null) //先確認連線正常
-                assert.deepStrictEqual(m.output, { err: FUNC_MSG_FIXED })
+                assertFail(m, FUNC_MSG_FIXED)
 
                 let _id = 'bad-func'
                 r.send({ token: '*', _id, func, input: { p1: 1, p2: 2 } })
                 let m2 = await r.waitMsg((v) => v._id === _id)
-                assert.deepStrictEqual(m2.output, { err: FUNC_MSG_FIXED })
-                assert.strictEqual(m2.reject, undefined)
+                assertFail(m2, FUNC_MSG_FIXED)
                 assert.strictEqual(called, 0)
                 await assertNoUnhandled()
             })
@@ -207,7 +218,7 @@ describe('api-server', function() {
             let r = await raw(l)
             for (let f of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
                 let m = await r.rpc(f, null)
-                assert.deepStrictEqual(m.output, { err: FUNC_MSG_FIXED }, f)
+                assertFail(m, FUNC_MSG_FIXED, f)
             }
             await assertNoUnhandled()
         })
@@ -296,7 +307,7 @@ describe('api-server', function() {
             let r = await raw(l)
             fs['add'] = 123
             let m = await r.rpc('add', { p1: 1, p2: 2 })
-            assert.deepStrictEqual(m.output, { err: FUNC_MSG_FIXED })
+            assertFail(m, FUNC_MSG_FIXED)
             await assertNoUnhandled()
         })
 
@@ -361,26 +372,26 @@ describe('api-server', function() {
             await assertNoUnhandled()
         })
 
-        it('R2: 請求帶reject旗標時, 回覆不沿用該旗標(成功、找不到函數、驗證失敗之回覆皆然)', async function() {
+        it('R2: 請求帶reject旗標時, 回覆不沿用該旗標: 成功者沒有reject鍵, 找不到函數與驗證不通過者恰為true', async function() {
             let l = await lib({
                 funcs: makeFuncs(),
                 authenticate: (token) => Promise.resolve(token !== 'deny'),
             })
             let r = await raw(l)
+            r.send({ token: '*', _id: 'rj1', func: 'add', input: { p1: 1, p2: 2 }, reject: true })
+            let ok = await r.waitMsg((v) => v._id === 'rj1')
+            assert.strictEqual(Object.hasOwn(ok, 'reject'), false)
+            assert.strictEqual(ok.output, 3)
             let cases = [
-                ['rj1', 'add', '*', 3, undefined],
-                ['rj2', 'zzz', '*', undefined, { err: FUNC_MSG_FIXED }],
-                ['rj3', 'add', 'deny', undefined, { err: TOKEN_MSG_FIXED }],
+                ['rj2', 'zzz', '*', FUNC_MSG_FIXED],
+                ['rj3', 'add', 'deny', TOKEN_MSG_FIXED],
             ]
-            for (let [_id, func, token, output, errOut] of cases) {
-                r.send({ token, _id, func, input: { p1: 1, p2: 2 }, reject: true })
-                let m = await r.waitMsg((v) => v._id === _id)
-                assert.strictEqual(Object.hasOwn(m, 'reject'), false, _id)
-                if (errOut === undefined) {
-                    assert.strictEqual(m.output, output, _id)
-                }
-                else {
-                    assert.deepStrictEqual(m.output, errOut, _id)
+            for (let [_id, func, token, err] of cases) {
+                for (let reject of [false, 'x']) {
+                    let id = `${_id}-${reject}`
+                    r.send({ token, _id: id, func, input: { p1: 1, p2: 2 }, reject })
+                    let m = await r.waitMsg((v) => v._id === id)
+                    assertFail(m, err, id)
                 }
             }
             await assertNoUnhandled()
@@ -391,7 +402,7 @@ describe('api-server', function() {
             let r = await raw(l)
             r.send({ token: '*', _id: 'nf', input: null })
             let m = await r.waitMsg((v) => v._id === 'nf')
-            assert.deepStrictEqual(m.output, { err: FUNC_MSG_FIXED })
+            assertFail(m, FUNC_MSG_FIXED)
             await assertNoUnhandled()
         })
 
@@ -407,8 +418,7 @@ describe('api-server', function() {
             })
             let r = await raw(l)
             let m = await r.rpc('add', { p1: 1, p2: 2 })
-            assert.deepStrictEqual(m.output, { err: TOKEN_MSG_FIXED })
-            assert.strictEqual(m.reject, undefined)
+            assertFail(m, TOKEN_MSG_FIXED)
             await assertNoUnhandled()
         })
 
@@ -421,7 +431,7 @@ describe('api-server', function() {
             })
             let r = await raw(l)
             let m = await r.rpc('add', { p1: 1, p2: 2 })
-            assert.deepStrictEqual(m.output, { err: TOKEN_MSG_FIXED })
+            assertFail(m, TOKEN_MSG_FIXED)
             await assertNoUnhandled()
         })
 
@@ -432,30 +442,27 @@ describe('api-server', function() {
             })
             let r = await raw(l)
             let m1 = await r.rpc('add', { p1: 1, p2: 2 }, 'bad')
-            assert.deepStrictEqual(m1.output, { err: TOKEN_MSG_FIXED })
+            assertFail(m1, TOKEN_MSG_FIXED)
             let m2 = await r.rpc('add', { p1: 1, p2: 2 }, 'good')
             assert.strictEqual(m2.output, 3)
             await assertNoUnhandled()
         })
 
-        let denied = [['false', false], ['undefined', undefined], ['null', null], ['0', 0], ['空字串', '']]
+        let denied = [['false', false], ['undefined', undefined], ['null', null], ['0', 0], ['空字串', ''], ['物件', { user: 'u' }], ['1', 1]]
         denied.forEach(function([name, v]) {
             it(`R3: authenticate resolve ${name}視為驗證不通過`, async function() {
-                let l = await lib({ funcs: makeFuncs(), authenticate: () => Promise.resolve(v) })
+                let l = await lib({ funcs: makeFuncs(), authenticate: () => Promise.resolve(v), funLog: () => {} })
                 let r = await raw(l)
                 let m = await r.rpc('add', { p1: 1, p2: 2 })
-                assert.deepStrictEqual(m.output, { err: TOKEN_MSG_FIXED })
+                assertFail(m, TOKEN_MSG_FIXED)
             })
         })
 
-        let passed = [['true', true], ['物件', { user: 'u' }], ['1', 1]]
-        passed.forEach(function([name, v]) {
-            it(`R3: authenticate resolve ${name}視為驗證通過`, async function() {
-                let l = await lib({ funcs: makeFuncs(), authenticate: () => Promise.resolve(v) })
-                let r = await raw(l)
-                let m = await r.rpc('add', { p1: 1, p2: 2 })
-                assert.strictEqual(m.output, 3)
-            })
+        it('R3: authenticate resolve true視為驗證通過', async function() {
+            let l = await lib({ funcs: makeFuncs(), authenticate: () => Promise.resolve(true) })
+            let r = await raw(l)
+            let m = await r.rpc('add', { p1: 1, p2: 2 })
+            assert.strictEqual(m.output, 3)
         })
 
         it('R3: 未給authenticate時不驗證(全部通過), 給了時收到使用者端之token', async function() {
@@ -498,7 +505,7 @@ describe('api-server', function() {
             let l = await lib({ funcs: makeFuncs(), authenticate: () => Promise.resolve(false) })
             let r = await raw(l)
             let m = await r.rpc('getFuncs', null)
-            assert.deepStrictEqual(m.output, { err: TOKEN_MSG_FIXED })
+            assertFail(m, TOKEN_MSG_FIXED)
         })
 
     })
@@ -540,7 +547,7 @@ describe('api-server', function() {
             let l = await lib({ funcs: fs, filterFuncs: filterByToken })
             let r = await raw(l)
             let m = await r.rpc('minu', { p1: 5, p2: 1 }, 'a')
-            assert.deepStrictEqual(m.output, { err: FUNC_MSG_FIXED })
+            assertFail(m, FUNC_MSG_FIXED)
             assert.strictEqual(called, 0)
         })
 
@@ -551,11 +558,11 @@ describe('api-server', function() {
             let a1 = await r.rpc('add', { p1: 1, p2: 2 }, 'a')
             assert.strictEqual(a1.output, 3)
             let a2 = await r.rpc('minu', { p1: 5, p2: 1 }, 'a')
-            assert.deepStrictEqual(a2.output, { err: FUNC_MSG_FIXED })
+            assertFail(a2, FUNC_MSG_FIXED)
             let b1 = await r.rpc('minu', { p1: 5, p2: 1 }, 'b')
             assert.strictEqual(b1.output, 4)
             let b2 = await r.rpc('addHide', { p1: 5, p2: 1 }, 'b')
-            assert.deepStrictEqual(b2.output, { err: FUNC_MSG_FIXED })
+            assertFail(b2, FUNC_MSG_FIXED)
         })
 
         it('R4: 傳入filterFuncs者為函數名稱複本, 其就地修改不影響共用名單', async function() {
@@ -602,21 +609,21 @@ describe('api-server', function() {
             let g = await r.rpc('getFuncs', null)
             assert.deepStrictEqual(g.output.funcs, ['add'])
             let m = await r.rpc('ghost', null)
-            assert.deepStrictEqual(m.output, { err: FUNC_MSG_FIXED })
+            assertFail(m, FUNC_MSG_FIXED)
             await assertNoUnhandled()
         })
 
-        it('R4: filterFuncs reject時該次呼叫以reject旗標回覆, 不永懸、不產生未處理rejection', async function() {
+        it('R4: filterFuncs reject時該次呼叫以固定訊息與reject旗標回覆, 不永懸、不產生未處理rejection', async function() {
             let l = await lib({
                 funcs: makeFuncs(),
                 filterFuncs: (token) => token === 'bad' ? Promise.reject(new Error('filter down')) : Promise.resolve(['add']),
+                funLog: () => {},
             })
             let r = await raw(l)
             let g = await r.rpc('getFuncs', null, 'bad')
-            assert.deepStrictEqual(g.output, { err: 'filter down', name: 'Error' })
-            assert.strictEqual(g.reject, true)
+            assertFail(g, FILTER_MSG_FIXED)
             let c = await r.rpc('add', { p1: 1, p2: 2 }, 'bad')
-            assert.strictEqual(c.reject, true)
+            assertFail(c, FILTER_MSG_FIXED)
             let ok = await r.rpc('add', { p1: 1, p2: 2 }, 'good')
             assert.strictEqual(ok.output, 3)
             await assertNoUnhandled()
@@ -624,15 +631,15 @@ describe('api-server', function() {
 
         let notArr = [['undefined', undefined], ['字串', 'add'], ['物件', { add: true }], ['null', null]]
         notArr.forEach(function([name, v]) {
-            it(`R4: filterFuncs回傳${name}(非陣列)時以reject旗標回覆, 不改變共用名單`, async function() {
+            it(`R4: filterFuncs回傳${name}(非陣列)時以固定訊息與reject旗標回覆, 不改變共用名單`, async function() {
                 let l = await lib({
                     funcs: makeFuncs(),
                     filterFuncs: (token, funcs) => token === 'bad' ? Promise.resolve(v) : Promise.resolve(funcs),
+                    funLog: () => {},
                 })
                 let r = await raw(l)
                 let g = await r.rpc('getFuncs', null, 'bad')
-                assert.strictEqual(g.reject, true)
-                assert.strictEqual(g.output.err, 'invalid filterFuncs result: must be an array')
+                assertFail(g, FILTER_MSG_FIXED)
                 let ok = await r.rpc('add', { p1: 1, p2: 2 }, 'good')
                 assert.strictEqual(ok.output, 3)
                 await assertNoUnhandled()
@@ -666,8 +673,7 @@ describe('api-server', function() {
             await assertNoUnhandled()
         })
 
-        //_id為極深之巢狀結構: JSON.parse可解析(解析不遞迴), JSON.stringify卻拋RangeError, 備援回覆再序列化同一_id亦拋錯; 訊息約10KB, 遠低於接收上限
-        //V8 14(Node 26)起純巢狀陣列之序列化不再因深度拋錯, 故_id另帶一個非函數之toJSON鍵, 使其走遞迴序列化路徑; 前提於案內斷言
+        //_id無法再序列化(可解析而JSON.stringify拋錯)者, 備援回覆亦不可再帶_id; 前提於案內斷言
         let deepIds = [
             ['一般函數', 'add', 'u'],
             ['失敗之函數', 'boom', 'u'],
@@ -676,7 +682,7 @@ describe('api-server', function() {
             ['驗證失敗之token', 'add', 'bad'],
         ]
         deepIds.forEach(function([name, func, token]) {
-            it(`R6: _id為極深之巢狀結構(${name})時, 回覆不帶_id之固定錯誤恰一則, 不產生未處理rejection, 其後呼叫正常`, async function() {
+            it(`R6: 請求之_id無法再序列化(${name})時, 回覆不帶_id之固定錯誤恰一則, 不產生未處理rejection, 其後呼叫正常`, async function() {
                 let l = await lib({ funcs: makeFuncs(), authenticate: (tk) => tk === 'u' })
                 let r = await raw(l)
                 let idText = `{"toJSON":0,"d":${'['.repeat(5000)}${']'.repeat(5000)}}`
@@ -693,29 +699,25 @@ describe('api-server', function() {
             })
         })
 
-        it('R6: 回覆送出時socket.io拋錯, 以console.log記錄(不含token與輸入), 不產生未處理rejection, 其後呼叫正常', async function() {
-            let l = await lib({ funcs: makeFuncs() })
+        it('R6: 回覆送出時socket.io拋錯, 以reason send回報(不含token、輸入與錯誤訊息), 不產生未處理rejection, 其後呼叫正常', async function() {
+            let sink = mkSink()
+            let l = await lib({ funcs: makeFuncs(), authenticate: () => true, funLog: sink.fn })
             let r = await raw(l)
             let origSend = ServerSocket.prototype.send
-            let origLog = console.log
-            let logs = []
-            console.log = function(...args) {
-                logs.push(args)
-            }
             ServerSocket.prototype.send = function() {
                 throw new Error('send boom')
             }
             try {
                 r.send({ token: 'tk-secret', _id: 'sb', func: 'add', input: { p1: 1, p2: 2 } })
-                await waitUntil(() => logs.length >= 1, 'send catch log')
+                await sink.waitFor(1)
             }
             finally {
                 ServerSocket.prototype.send = origSend
-                console.log = origLog
             }
-            assert.strictEqual(logs[0][0], 'Server: send output catch:')
-            assert.strictEqual(logs[0][1].message, 'send boom')
-            assert.strictEqual(JSON.stringify(logs).includes('tk-secret'), false)
+            assert.deepStrictEqual(sink.msgs, [`[${TAG}] send output failed`])
+            assert.deepStrictEqual(sink.infos, [{ fn: TAG, reason: 'send', errType: 'Error' }])
+            assert.strictEqual(sink.errs[0].message, 'send boom')
+            assert.strictEqual(JSON.stringify([sink.msgs, sink.infos]).includes('tk-secret'), false)
             let ok = await r.rpc('add', { p1: 2, p2: 2 })
             assert.strictEqual(ok.output, 4)
             await assertNoUnhandled()
@@ -736,7 +738,7 @@ describe('api-server', function() {
                 let a = await r.rpc('add', { p1: 1, p2: 2 })
                 assert.strictEqual(a.output, 3)
                 let b = await r.rpc('notExist', null)
-                assert.deepStrictEqual(b.output, { err: FUNC_MSG_FIXED })
+                assertFail(b, FUNC_MSG_FIXED)
             }
             finally {
                 ServerSocket.prototype.send = origSend
@@ -784,7 +786,7 @@ describe('api-server', function() {
             assert.strictEqual(l.spy.calls[0].routes.cors, true)
         })
 
-        let okPorts = [['null', null, 8080], ['數字8081', 8081, 8081], ['字串"8082"', '8082', 8082], ['最小值1', 1, 1], ['最大值65535', 65535, 65535]]
+        let okPorts = [['null', null, 8080], ['0(由系統配發)', 0, 0], ['字串"0"', '0', 0], ['數字8081', 8081, 8081], ['字串"8082"', '8082', 8082], ['最小之固定埠1', 1, 1], ['最大值65535', 65535, 65535]]
         okPorts.forEach(function([name, v, expected]) {
             it(`R7: port為${name}時傳給Hapi之port為數字${expected}`, async function() {
                 let l = await lib({ funcs: makeFuncs(), port: v })
@@ -793,33 +795,38 @@ describe('api-server', function() {
         })
 
         let badPorts = [
-            ['0', 0], ['-1', -1], ['65536', 65536], ['70000', 70000], ['Infinity', Infinity], ['NaN', NaN],
+            ['-1', -1], ['65536', 65536], ['70000', 70000], ['Infinity', Infinity], ['NaN', NaN],
             ['字串"0x10"', '0x10'], ['1.5', 1.5], ['字串"abc"', 'abc'], ['空字串', ''], ['true', true], ['false', false],
             ['陣列', []], ['物件', {}], ['BigInt', 8080n],
         ]
         badPorts.forEach(function([name, v]) {
-            it(`R7: port為${name}(給了而無效)時拋錯, 不取預設、不建立伺服器`, async function() {
-                let spy = spyHapiServer(await findFreePort(BASE))
+            it(`R7: port為${name}(給了而無效)時reject, 不取預設、不建立伺服器、不同步拋錯`, async function() {
+                let spy = spyHapiServer(0)
+                let err = null
                 try {
-                    assert.throws(function() {
-                        new WComorSocketioServer({ funcs: makeFuncs(), port: v })
-                    }, { message: 'invalid opt.port: must be an integer from 1 to 65535' })
+                    err = await rejectOf(() => new WComorSocketioServer({ funcs: makeFuncs(), port: v }))
                 }
                 finally {
                     spy.restore()
                 }
+                assert.strictEqual(err.message, 'invalid opt.port: must be an integer from 0 to 65535')
                 assert.strictEqual(spy.calls.length, 0)
             })
         })
 
-        it('R7: 給了serverHapi時port不被讀取(無效之port不拋錯)', async function() {
-            let port = await findFreePort(BASE)
-            let s = Hapi.server({ port, host: HOST })
+        it('R7: 給了serverHapi時port與host仍檢查, 無效即reject且不掛入該伺服器', async function() {
+            let s = Hapi.server({ port: 0, host: HOST })
             extServers.push(s)
             await s.start()
-            assert.doesNotThrow(function() {
-                new WComorSocketioServer({ serverHapi: s, port: 'abc', funcs: makeFuncs() })
-            })
+            let rows = [
+                [{ port: 'abc' }, 'invalid opt.port: must be an integer from 0 to 65535'],
+                [{ host: '' }, 'invalid opt.host: must be a non-empty string'],
+            ]
+            for (let [o, msg] of rows) {
+                let err = await rejectOf(() => new WComorSocketioServer({ serverHapi: s, funcs: makeFuncs(), ...o }))
+                assert.strictEqual(err.message, msg)
+                assert.strictEqual(s.listener.listeners('upgrade').length, 0)
+            }
         })
 
     })
@@ -831,7 +838,7 @@ describe('api-server', function() {
             let l = await lib({ funcs: makeFuncs(), authenticate: () => Promise.resolve(false) })
             let r = await raw(l)
             let m = await r.rpc('add', null, 'S3CR3T-TOKEN-VALUE')
-            assert.deepStrictEqual(m.output, { err: TOKEN_MSG_FIXED })
+            assertFail(m, TOKEN_MSG_FIXED)
             assert.strictEqual(JSON.stringify(m.output).includes('S3CR3T'), false)
         })
 
@@ -839,7 +846,7 @@ describe('api-server', function() {
             let l = await lib({ funcs: makeFuncs() })
             let r = await raw(l)
             let m = await r.rpc('ghost-fn-XYZ', null)
-            assert.deepStrictEqual(m.output, { err: FUNC_MSG_FIXED })
+            assertFail(m, FUNC_MSG_FIXED)
             assert.strictEqual(JSON.stringify(m.output).includes('ghost-fn-XYZ'), false)
         })
 
@@ -854,7 +861,7 @@ describe('api-server', function() {
             let g = await r.rpc('getFuncs', null)
             assert.deepStrictEqual(g.output.funcs, ['add'])
             let m = await r.rpc('bad', null)
-            assert.deepStrictEqual(m.output, { err: FUNC_MSG_FIXED })
+            assertFail(m, FUNC_MSG_FIXED)
             await assertNoUnhandled()
         })
 
@@ -882,8 +889,15 @@ describe('api-server', function() {
             assert.strictEqual(m.output, 3)
         })
 
-        let badPaths = [['數字', 123], ['空字串', ''], ['物件', {}]]
+        let badPaths = [['數字', 123], ['物件', {}], ['不以/起首之字串', 'ws-test'], ['不以/起首而以/結尾之字串', 'ws-test/'], ['空白', ' ']]
         badPaths.forEach(function([name, v]) {
+            it(`RA: opt.pathPolling為${name}時拒絕, 不改用預設路徑`, async function() {
+                await assert.rejects(lib({ funcs: makeFuncs(), pathPolling: v }), { message: 'invalid opt.pathPolling: must be a string starting with /' })
+            })
+        })
+
+        let noPaths = [['undefined', undefined], ['null', null], ['空字串', '']]
+        noPaths.forEach(function([name, v]) {
             it(`RA: opt.pathPolling為${name}時取預設路徑/socket.io`, async function() {
                 let l = await lib({ funcs: makeFuncs(), pathPolling: v })
                 let r = await raw(l)
@@ -920,10 +934,9 @@ describe('api-server', function() {
 
         let optBad = [['陣列', []], ['字串', 'x'], ['函數', function() {}], ['數字', 5], ['true', true], ['Map', new Map()], ['類別實例', new (class Foo {})()]]
         optBad.forEach(function([name, v]) {
-            it(`RA: opt為${name}(非一般物件)時拋錯`, function() {
-                assert.throws(function() {
-                    new WComorSocketioServer(v)
-                }, { message: 'invalid opt: must be a readable object' })
+            it(`RA: opt為${name}(非一般物件)時reject, 不同步拋錯`, async function() {
+                let err = await rejectOf(() => new WComorSocketioServer(v))
+                assert.strictEqual(err.message, 'invalid opt: must be a readable object')
             })
         })
 
@@ -931,20 +944,20 @@ describe('api-server', function() {
         let optAbsent = [['未給(無引數)', []], ['undefined', [undefined]], ['null', [null]]]
         optAbsent.forEach(function([name, args]) {
             it(`RA: opt為${name}時視為未給, 各鍵取預設(port 8080、函數名單為空、不驗證), 可連線`, async function() {
-                let port = await findFreePort(BASE)
-                let spy = spyHapiServer(port)
+                let spy = spyHapiServer(0)
+                let pm = null
                 try {
-                    new WComorSocketioServer(...args)
+                    pm = new WComorSocketioServer(...args)
                 }
                 finally {
                     spy.restore()
                 }
+                let srv = await pm
+                libs.push({ stop: srv.close })
                 assert.strictEqual(spy.calls.length, 1)
                 assert.strictEqual(spy.calls[0].port, 8080)
-                let server = spy.servers[0]
-                await waitListening(server)
-                libs.push({ stop: () => stopHapi(server) })
-                let r = await raw({ url: `http://${HOST}:${port}` })
+                assert.strictEqual(Object.hasOwn(spy.calls[0], 'host'), false, '未給host者不傳給hapi')
+                let r = await raw({ url: `http://${HOST}:${srv.port}` })
                 let g = await r.rpc('getFuncs', null)
                 assert.deepStrictEqual(g.output, { sys: 'sys', funcs: [] })
                 await assertNoUnhandled()
@@ -962,38 +975,32 @@ describe('api-server', function() {
 
         let revoked = Proxy.revocable({}, {})
         revoked.revoke()
-        it('RA: opt為已撤銷之Proxy時拋錯(不因讀取而崩潰)', function() {
-            assert.throws(function() {
-                new WComorSocketioServer(revoked.proxy)
-            }, { message: 'invalid opt: must be a readable object' })
+        it('RA: opt為已撤銷之Proxy時reject(不因讀取而崩潰)', async function() {
+            let err = await rejectOf(() => new WComorSocketioServer(revoked.proxy))
+            assert.strictEqual(err.message, 'invalid opt: must be a readable object')
         })
 
-        //RP4(與w-comor-hapi對齊): authenticate與filterFuncs給了而非函數者於建構時拒絕, 訊息固定、不含傳入之值(K3例外: 取預設會變成不驗證或不過濾)
+        //RP4(與w-comor-hapi對齊): authenticate與filterFuncs給了而非函數者拒絕, 訊息固定、不含傳入之值(K3例外: 取預設會變成不驗證或不過濾)
         let strictKeys = [['authenticate', 'a function'], ['filterFuncs', 'a function']]
         strictKeys.forEach(function([key, desc]) {
             let vals = [['字串', 'x'], ['物件', {}], ['true', true], ['數字', 5], ['false', false], ['0', 0], ['空字串', ''], ['陣列', []], ['類別實例', new (class Foo {})()]]
             vals.forEach(function([name, v]) {
-                it(`RA: opt.${key}為${name}(給了而非函數)時拋錯, 不靜默放行`, function() {
-                    assert.throws(function() {
-                        new WComorSocketioServer({ funcs: makeFuncs(), [key]: v })
-                    }, { message: `invalid opt.${key}: must be ${desc}` })
+                it(`RA: opt.${key}為${name}(給了而非函數)時reject, 不靜默放行`, async function() {
+                    let err = await rejectOf(() => new WComorSocketioServer({ funcs: makeFuncs(), [key]: v }))
+                    assert.strictEqual(err.message, `invalid opt.${key}: must be ${desc}`)
                 })
             })
             it(`RA: opt.${key}之拒絕訊息固定, 不含傳入之值; 拒絕時不建立hapi伺服器、不綁埠`, async function() {
-                let spy = spyHapiServer(await findFreePort(BASE))
+                let spy = spyHapiServer(0)
                 let err = null
                 try {
-                    new WComorSocketioServer({ funcs: makeFuncs(), [key]: 'SECRET-VALUE-9876' })
-                }
-                catch (e) {
-                    err = e
+                    err = await rejectOf(() => new WComorSocketioServer({ funcs: makeFuncs(), [key]: 'SECRET-VALUE-9876' }))
                 }
                 finally {
                     spy.restore()
                 }
-                assert.ok(err instanceof Error, '須拋出Error')
+                assert.strictEqual(err instanceof Error, true)
                 assert.strictEqual(err.message, `invalid opt.${key}: must be ${desc}`)
-                assert.strictEqual(err.message.includes('SECRET'), false)
                 assert.strictEqual(spy.calls.length, 0)
             })
             it(`RA: opt.${key}為null時視為未給`, async function() {
@@ -1010,20 +1017,53 @@ describe('api-server', function() {
             })
         })
 
-        let badServers = [['空物件', {}], ['缺listener', { start: () => {} }], ['缺start', { listener: {} }], ['字串', 'x'], ['true', true], ['函數', function() {}]]
+        //listener須有listen(socket.io據以判定是否為http伺服器, 沒有者不會掛上)與listeners, 且須有start與ext
+        let start = () => {}
+        let ext = () => {}
+        let fn = () => []
+        let good = { listen: fn, listeners: fn }
+        let badServers = [
+            ['空物件', {}], ['缺listener', { start, ext }], ['缺start', { ext, listener: good }], ['缺ext', { start, listener: good }],
+            ['listener為空物件', { start, ext, listener: {} }], ['listener為true', { start, ext, listener: true }], ['listener為null', { start, ext, listener: null }],
+            ['listener為字串', { start, ext, listener: 'x' }], ['listener為函數', { start, ext, listener: () => {} }],
+            ['listener只有listen', { start, ext, listener: { listen: fn } }], ['listener只有listeners', { start, ext, listener: { listeners: fn } }],
+            ['字串', 'x'], ['true', true], ['函數', Object.assign(() => {}, { start, ext, listener: good })],
+        ]
         badServers.forEach(function([name, v]) {
-            it(`RA: opt.serverHapi為${name}(給了而非hapi伺服器)時拋錯, 不改為自建伺服器`, async function() {
-                let spy = spyHapiServer(await findFreePort(BASE))
+            it(`RA: opt.serverHapi為${name}(給了而非hapi伺服器)時reject, 不改為自建伺服器`, async function() {
+                let spy = spyHapiServer(0)
+                let err = null
                 try {
-                    assert.throws(function() {
-                        new WComorSocketioServer({ funcs: makeFuncs(), serverHapi: v })
-                    }, { message: 'invalid opt.serverHapi: must be a hapi server' })
+                    err = await rejectOf(() => new WComorSocketioServer({ funcs: makeFuncs(), serverHapi: v }))
                 }
                 finally {
                     spy.restore()
                 }
+                assert.strictEqual(err.message, 'invalid opt.serverHapi: must be a hapi server')
                 assert.strictEqual(spy.calls.length, 0)
             })
+        })
+
+        it('RA: opt.serverHapi之存取器讀取即拋錯者, 以同一固定訊息reject(不含其所拋之文字), 不改為自建伺服器, 不輸出診斷', async function() {
+            let spy = spyHapiServer(0)
+            let sink = mkSink()
+            let err = null
+            try {
+                err = await rejectOf(() => new WComorSocketioServer({
+                    funcs: makeFuncs(),
+                    get serverHapi() {
+                        throw new Error('SECRET-VALUE-9876')
+                    },
+                    funLog: sink.fn,
+                }))
+            }
+            finally {
+                spy.restore()
+            }
+            assert.strictEqual(err instanceof Error, true)
+            assert.strictEqual(err.message, 'invalid opt.serverHapi: must be a hapi server')
+            assert.strictEqual(spy.calls.length, 0)
+            assert.deepStrictEqual(sink.msgs, [])
         })
 
         let falsyServers = [['false', false], ['0', 0], ['空字串', ''], ['null', null]]
@@ -1039,8 +1079,6 @@ describe('api-server', function() {
 
     describe('RD opt無效值之debug警告(輸入參數之檢測機制)', function() {
 
-        let TAG = 'w-comor-socketio WComorSocketioServer'
-
         beforeEach(function() {
             getOptReader.resetWarned() //警告每行程每鍵只一次, 測試前重設
         })
@@ -1050,37 +1088,55 @@ describe('api-server', function() {
         })
 
         let cases = [
-            ['pathPolling', 123, 'a non-empty string', 'undefined'],
             ['onClientChange', 'SECRET-VALUE', 'a function', 'none'],
-            ['funcs', 'SECRET-VALUE', 'an object', 'none'],
+            ['funcs', 'SECRET-VALUE', 'a plain object', 'none'],
+            ['checkTimeoutMs', 'SECRET-VALUE', 'an integer from 1 to 2147483647', '10000'],
+            ['maxMessageBytes', 'SECRET-VALUE', 'an integer from 1 to 2147483647', '1000000'],
         ]
         cases.forEach(function([key, v, desc, defDesc]) {
             it(`RD: debug為true時${key}無效之警告為固定詞彙(含預設值描述), 不含傳入之值`, async function() {
-                let logs = []
+                let sink = mkSink()
                 await lib({
                     funcs: makeFuncs(),
+                    authenticate: () => true,
                     debug: true,
-                    funLog: function(msg, info) {
-                        logs.push({ msg, info })
-                    },
+                    funLog: sink.fn,
                     [key]: v,
                 })
-                assert.deepStrictEqual(logs, [{
-                    msg: `[${TAG}] invalid opt.${key}: must be ${desc}, using default ${defDesc}`,
-                    info: { fn: TAG, reason: 'invalid', key },
-                }])
-                assert.strictEqual(JSON.stringify(logs).includes('SECRET'), false)
+                assert.deepStrictEqual(sink.msgs, [`[${TAG}] invalid opt.${key}: must be ${desc}, using default ${defDesc}`])
+                assert.deepStrictEqual(sink.infos, [{ fn: TAG, reason: 'invalid', key }])
             })
         })
 
+        it('RD: debug為true時未宣告之鍵(如拼錯之authentication、filterFunc)以固定詞彙提示, 本套件宣告之各鍵皆不提示', async function() {
+            let sink = mkSink()
+            await lib({
+                port: 0,
+                host: HOST,
+                serverHapi: null,
+                pathPolling: '/x',
+                authenticate: () => true,
+                filterFuncs: (token, funcs) => funcs,
+                checkTimeoutMs: 1000,
+                funcs: makeFuncs(),
+                maxMessageBytes: 1000,
+                onClientChange: () => {},
+                debug: true,
+                funLog: sink.fn,
+                logDetail: false,
+                authentication: () => true,
+                filterFunc: () => [],
+            })
+            assert.deepStrictEqual(sink.msgs.slice().sort(), [`[${TAG}] invalid opt.authentication: unknown option, ignored`, `[${TAG}] invalid opt.filterFunc: unknown option, ignored`])
+            assert.deepStrictEqual(sink.infos.map((v) => v.reason), ['unknown', 'unknown'])
+        })
+
         it('RD: debug未給或非true時不警告', async function() {
-            let logs = []
-            let funLog = function(msg) {
-                logs.push(msg)
-            }
-            await lib({ pathPolling: 123, onClientChange: 'x', funLog })
-            await lib({ pathPolling: 123, onClientChange: 'x', funLog, debug: 'true' })
-            assert.deepStrictEqual(logs, [])
+            let sink = mkSink()
+            let o = { authenticate: () => true, checkTimeoutMs: 'x', onClientChange: 'x', authentication: 1, funLog: sink.fn }
+            await lib(o)
+            await lib({ ...o, debug: 'true' })
+            assert.deepStrictEqual(sink.msgs, [])
         })
 
     })
@@ -1089,13 +1145,13 @@ describe('api-server', function() {
     describe('RN8 外部hapi伺服器(N8)', function() {
 
         it('RN8: 外部hapi伺服器已啟動時, 本服務掛上socket.io且不影響其運作', async function() {
-            let port = await findFreePort(BASE)
-            let s = Hapi.server({ port, host: HOST })
+            let s = Hapi.server({ port: 0, host: HOST })
             extServers.push(s)
             await s.start()
             let t0 = s.info.started
-            new WComorSocketioServer({ serverHapi: s, funcs: makeFuncs() })
-            let r = await openRaw(`http://${HOST}:${port}`)
+            let srv = await new WComorSocketioServer({ serverHapi: s, funcs: makeFuncs() })
+            assert.strictEqual(srv.port, s.info.port)
+            let r = await openRaw(`http://${HOST}:${srv.port}`)
             raws.push(r)
             let m = await r.rpc('add', { p1: 1, p2: 2 })
             assert.strictEqual(m.output, 3)
@@ -1104,38 +1160,35 @@ describe('api-server', function() {
         })
 
         it('RN8: 外部hapi伺服器尚未啟動時, 本服務代為啟動(既有行為)', async function() {
-            let port = await findFreePort(BASE)
-            let s = Hapi.server({ port, host: HOST })
+            let s = Hapi.server({ port: 0, host: HOST })
             extServers.push(s)
             assert.strictEqual(s.listener.listening, false)
-            new WComorSocketioServer({ serverHapi: s, funcs: makeFuncs() })
-            await waitListening(s)
-            let r = await openRaw(`http://${HOST}:${port}`)
+            let srv = await new WComorSocketioServer({ serverHapi: s, funcs: makeFuncs() })
+            assert.strictEqual(s.listener.listening, true)
+            assert.strictEqual(srv.port, s.info.port)
+            let r = await openRaw(`http://${HOST}:${srv.port}`)
             raws.push(r)
             let m = await r.rpc('add', { p1: 1, p2: 2 })
             assert.strictEqual(m.output, 3)
             await assertNoUnhandled()
         })
 
-        it('RN8: 外部hapi伺服器不加入本服務之預設route(web.html等)', async function() {
-            let port = await findFreePort(BASE)
-            let s = Hapi.server({ port, host: HOST })
+        it('RN8: 外部hapi伺服器不加入任何route', async function() {
+            let s = Hapi.server({ port: 0, host: HOST })
             extServers.push(s)
             await s.start()
-            new WComorSocketioServer({ serverHapi: s, funcs: makeFuncs() })
-            let res = await s.inject({ method: 'GET', url: '/web.html' })
-            assert.strictEqual(res.statusCode, 404)
+            await new WComorSocketioServer({ serverHapi: s, funcs: makeFuncs() })
+            assert.strictEqual(s.table().length, 0)
             await assertNoUnhandled()
         })
 
     })
 
 
-    describe('RP 執行期失敗之回報出口(啟動失敗、onClientChange失敗; 與w-comor-hapi對齊, 規則帳本R12)', function() {
+    describe('RP 啟動失敗之reject與onClientChange失敗之回報出口(規則帳本R12)', function() {
 
-        let TAG = 'w-comor-socketio WComorSocketioServer'
         let secret = 'SECRET-runtime-text'
-        let infoOf = (reason) => ({ fn: TAG, reason })
+        let infoOf = (errType, errCode) => ({ fn: TAG, reason: 'onClientChange', errType, ...(errCode === undefined ? {} : { errCode }) })
 
         //newErr, 帶code之錯誤(訊息含祕密字串, 回報不得帶出)
         function newErr(Cls, code) {
@@ -1151,24 +1204,23 @@ describe('api-server', function() {
             throw v
         }
 
-        describe('啟動失敗(reason: start)', function() {
+        describe('啟動失敗', function() {
 
-            it('RP: 內建伺服器之埠被占用(真實hapi): 以funLog回報類別與代碼, 不成為未處理rejection, 其他伺服器照常服務', async function() {
+            it('RP: 內建伺服器之埠被占用(真實hapi): 以原錯誤reject(保留code), 不另回報, 其他伺服器照常服務', async function() {
                 let busy = await occupyPort()
-                let spy = spyHapiServer(busy.port)
                 let sink = mkSink()
+                let wn = mockWarn()
+                let err = null
                 try {
-                    new WComorSocketioServer({ funLog: sink.fn, funcs: makeFuncs() })
-                    await sink.waitFor(1)
+                    err = await rejectOf(() => new WComorSocketioServer({ port: busy.port, host: HOST, funLog: sink.fn, funcs: makeFuncs() }))
                 }
                 finally {
-                    spy.restore()
-                    await stopHapi(spy.servers[0])
+                    wn.restore()
                     await busy.close()
                 }
-                assert.deepStrictEqual(sink.msgs, [`[${TAG}] server start failed (Error EADDRINUSE)`])
-                assert.deepStrictEqual(sink.infos, [infoOf('start')])
-                assert.strictEqual(sink.msgs[0].includes(String(busy.port)), false, '回報不得帶出錯誤訊息(含埠號)')
+                assert.strictEqual(err.code, 'EADDRINUSE')
+                assert.deepStrictEqual(sink.msgs, [NOAUTH_MSG], '選項有效而監聽失敗者仍有一次未設驗證之提示, 此外不回報')
+                assert.deepStrictEqual(wn.msgs, [])
                 await assertNoUnhandled()
 
                 //另一個伺服器照常啟動與服務
@@ -1178,109 +1230,63 @@ describe('api-server', function() {
                 assert.strictEqual(m.output, 5)
             })
 
-            it('RP: 未給可用之funLog時回報走console.warn(非函數之funLog不採用), 不成為未處理rejection', async function() {
-                for (let funLog of [undefined, 5, null, 'x']) {
-                    let busy = await occupyPort()
-                    let spy = spyHapiServer(busy.port)
-                    let wn = mockWarn()
-                    try {
-                        new WComorSocketioServer({ funLog, funcs: makeFuncs() })
-                        await wn.waitFor(1)
-                    }
-                    finally {
-                        wn.restore()
-                        spy.restore()
-                        await stopHapi(spy.servers[0])
-                        await busy.close()
-                    }
-                    assert.deepStrictEqual(wn.msgs, [`[${TAG}] server start failed (Error EADDRINUSE)`], `funLog ${String(funLog)}`)
-                }
-                await assertNoUnhandled()
-            })
-
-            //各失敗階段與拒絕值之形狀: 回報只含固定詞彙與安全摘要(類別與代碼), 不含錯誤訊息
+            //各失敗階段與拒絕值之形狀: 拒絕值即原值(同一參考)
             let causes = [
-                ['register(Inert)拒絕為TypeError', { registerError: newErr(TypeError) }, '(TypeError)'],
-                ['route拋出Error', { routeError: newErr(Error) }, '(Error)'],
-                ['start拒絕為帶code之Error', { startError: newErr(Error, 'EACCES') }, '(Error EACCES)'],
-                ['start拒絕為字串', { startError: secret }, '(string)'],
-                ['start拒絕為一般物件', { startError: { message: secret } }, '(object)'],
-                ['start拒絕為null', { startError: null }, '(null)'],
-                ['start拒絕為undefined', { startError: undefined }, '(undefined)'],
+                ['start拒絕為TypeError', { startError: newErr(TypeError) }],
+                ['start拒絕為帶code之Error', { startError: newErr(Error, 'EACCES') }],
+                ['start拒絕為字串', { startError: secret }],
+                ['start拒絕為一般物件', { startError: { message: secret } }],
+                ['start拒絕為null', { startError: null }],
+                ['start拒絕為undefined', { startError: undefined }],
             ]
-            causes.forEach(function([title, cfg, want]) {
-                it(`RP: ${title}: 回報為固定詞彙加安全摘要${want}, 不含錯誤訊息, 不成為未處理rejection`, async function() {
+            causes.forEach(function([title, cfg]) {
+                it(`RP: ${title}: 以原值reject, 不另回報, 並先卸下已掛上之服務`, async function() {
                     let fk = fakeHapiServer(cfg)
                     let sink = mkSink()
+                    let err = null
                     try {
-                        new WComorSocketioServer({ funLog: sink.fn })
-                        await sink.waitFor(1)
+                        err = await rejectOf(() => new WComorSocketioServer({ authenticate: () => true, funLog: sink.fn }))
                     }
                     finally {
                         fk.restore()
                     }
-                    assert.deepStrictEqual(sink.msgs, [`[${TAG}] server start failed ${want}`])
-                    assert.deepStrictEqual(sink.infos, [infoOf('start')])
-                    assert.strictEqual(sink.msgs[0].includes(secret), false, '回報不得帶出錯誤訊息')
+                    assert.strictEqual(err, Object.values(cfg)[0])
+                    assert.deepStrictEqual(sink.msgs, [])
+                    assert.strictEqual(fk.servers[0].listener.listeners('upgrade').length, 0)
                     await assertNoUnhandled()
                 })
             })
 
-            it('RP: 外部hapi伺服器(opt.serverHapi)之start拒絕亦以reason start回報, 不成為未處理rejection', async function() {
-                let ext = fakeExternalHapi({ startError: newErr(Error, 'EADDRINUSE') })
+            it('RP: 外部hapi伺服器(opt.serverHapi)之start拒絕亦以原錯誤reject, 不另回報', async function() {
+                let startError = newErr(Error, 'EADDRINUSE')
+                let ext = fakeExternalHapi({ startError })
                 let sink = mkSink()
-                new WComorSocketioServer({ serverHapi: ext, funLog: sink.fn })
-                await sink.waitFor(1)
-                assert.deepStrictEqual(sink.msgs, [`[${TAG}] server start failed (Error EADDRINUSE)`])
-                assert.deepStrictEqual(sink.infos, [infoOf('start')])
+                let err = await rejectOf(() => new WComorSocketioServer({ serverHapi: ext, authenticate: () => true, funLog: sink.fn }))
+                assert.strictEqual(err, startError)
+                assert.deepStrictEqual(sink.msgs, [])
                 await assertNoUnhandled()
             })
 
-            it('RP: funLog拋錯或回傳被拒絕之Promise時不成為未處理rejection', async function() {
-                let wraps = [
-                    (f) => function(m, i) {
-                        f(m, i)
-                        throw newErr(Error)
-                    },
-                    (f) => async function(m, i) {
-                        f(m, i)
-                        throw newErr(Error)
-                    },
-                ]
-                for (let wrap of wraps) {
-                    let fk = fakeHapiServer({ startError: newErr(Error) })
-                    let sink = mkSink()
-                    try {
-                        new WComorSocketioServer({ funLog: wrap(sink.fn) })
-                        await sink.waitFor(1)
-                    }
-                    finally {
-                        fk.restore()
-                    }
-                    assert.strictEqual(sink.msgs.length, 1)
-                }
-                await assertNoUnhandled()
-            })
-
-            it('RP: 啟動成功不回報(無論funLog或console.warn); 已啟動之外部hapi伺服器再start為無作用亦不回報', async function() {
+            it('RP: 啟動成功不回報(無論funLog或console.warn), resolve為{ port, close }; 已啟動之外部hapi伺服器亦然', async function() {
                 let sink = mkSink()
                 let wn = mockWarn()
                 try {
                     let fk = fakeHapiServer()
+                    let srv = null
                     try {
-                        new WComorSocketioServer({ funLog: sink.fn })
-                        await yieldLoop()
-                        assert.strictEqual(fk.servers[0].started, true)
+                        srv = await new WComorSocketioServer({ authenticate: () => true, funLog: sink.fn })
                     }
                     finally {
                         fk.restore()
                     }
-                    let port = await findFreePort(BASE)
-                    let s = Hapi.server({ port, host: HOST })
+                    assert.strictEqual(fk.servers[0].started, true)
+                    assert.deepStrictEqual(Object.keys(srv).sort(), ['close', 'port'])
+                    assert.strictEqual(srv.port, 12345)
+                    let s = Hapi.server({ port: 0, host: HOST })
                     extServers.push(s)
                     await s.start()
-                    new WComorSocketioServer({ serverHapi: s, funLog: sink.fn })
-                    await yieldLoop()
+                    let srv2 = await new WComorSocketioServer({ serverHapi: s, authenticate: () => true, funLog: sink.fn })
+                    assert.strictEqual(srv2.port, s.info.port)
                 }
                 finally {
                     wn.restore()
@@ -1299,6 +1305,7 @@ describe('api-server', function() {
                 let lens = []
                 let l = await lib({
                     funcs: makeFuncs(),
+                    authenticate: () => true,
                     funLog: sink.fn,
                     onClientChange: function(clients) {
                         lens.push(clients.length)
@@ -1317,26 +1324,27 @@ describe('api-server', function() {
                 rb.close()
                 await sink.waitFor(4)
                 assert.deepStrictEqual(lens, [1, 2, 1, 0], '失敗不得影響連線數之記錄')
-                assert.deepStrictEqual(sink.msgs, Array(4).fill(`[${TAG}] onClientChange failed (TypeError)`))
-                assert.deepStrictEqual(sink.infos, Array(4).fill(infoOf('onClientChange')))
-                assert.strictEqual(sink.msgs.join('\n').includes(secret), false, '回報不得帶出錯誤訊息')
+                assert.deepStrictEqual(sink.msgs, Array(4).fill(`[${TAG}] onClientChange failed`))
+                assert.deepStrictEqual(sink.infos, Array(4).fill(infoOf('TypeError')))
+                assert.deepStrictEqual(sink.errs.map((v) => v.message), Array(4).fill(secret))
                 await assertNoUnhandled()
             })
 
-            it('RP: onClientChange拋出或回傳之各形狀失敗: 回報為固定詞彙加安全摘要, 不含錯誤訊息, 不成為未處理rejection', async function() {
+            it('RP: onClientChange拋出或回傳之各形狀失敗: 第1、2引數只有固定詞彙、錯誤類別與允許之代碼, 不含錯誤訊息, 不成為未處理rejection', async function() {
                 let sink = mkSink()
                 let plain = { message: secret }
                 let fails = [
-                    [() => throwIt(newErr(TypeError)), '(TypeError)'],
-                    [() => Promise.reject(newErr(RangeError)), '(RangeError)'],
-                    [async () => throwIt(newErr(Error, 'ECONNRESET')), '(Error ECONNRESET)'],
-                    [() => Promise.reject(secret), '(string)'],
-                    [() => Promise.reject(null), '(null)'],
-                    [() => throwIt(plain), '(object)'],
+                    [() => throwIt(newErr(TypeError)), infoOf('TypeError')],
+                    [() => Promise.reject(newErr(RangeError)), infoOf('RangeError')],
+                    [async () => throwIt(newErr(Error, 'ECONNRESET')), infoOf('Error', 'ECONNRESET')],
+                    [() => Promise.reject(secret), infoOf('string')],
+                    [() => Promise.reject(null), infoOf('null')],
+                    [() => throwIt(plain), infoOf('object')],
                 ]
                 let n = 0
                 let l = await lib({
                     funcs: makeFuncs(),
+                    authenticate: () => true,
                     funLog: sink.fn,
                     onClientChange: function() {
                         return fails[n++][0]()
@@ -1351,9 +1359,10 @@ describe('api-server', function() {
                     rs[i].close()
                     await sink.waitFor(4 + i)
                 }
-                assert.deepStrictEqual(sink.msgs, fails.map((f) => `[${TAG}] onClientChange failed ${f[1]}`))
-                assert.deepStrictEqual(sink.infos, Array(6).fill(infoOf('onClientChange')))
-                assert.strictEqual(sink.msgs.join('\n').includes(secret), false, '回報不得帶出錯誤訊息')
+                assert.deepStrictEqual(sink.msgs, Array(6).fill(`[${TAG}] onClientChange failed`))
+                assert.deepStrictEqual(sink.infos, fails.map((f) => f[1]))
+                assert.deepStrictEqual(sink.counts, Array(6).fill(3))
+                assert.strictEqual(JSON.stringify([sink.msgs, sink.infos]).includes(secret), false, '第1、2引數不得帶出錯誤訊息')
                 await assertNoUnhandled()
             })
 
@@ -1365,6 +1374,7 @@ describe('api-server', function() {
                 try {
                     let l = await lib({
                         funcs: makeFuncs(),
+                        authenticate: () => true,
                         funLog: sink.fn,
                         onClientChange: function() {
                             return rets[n++]
@@ -1396,6 +1406,7 @@ describe('api-server', function() {
                     try {
                         let l = await lib({
                             funcs: makeFuncs(),
+                            authenticate: () => true,
                             funLog,
                             onClientChange: () => throwIt(newErr(TypeError)),
                         })
@@ -1407,7 +1418,9 @@ describe('api-server', function() {
                     finally {
                         wn.restore()
                     }
-                    assert.deepStrictEqual(wn.msgs, Array(2).fill(`[${TAG}] onClientChange failed (TypeError)`), `funLog ${String(funLog)}`)
+                    assert.deepStrictEqual(wn.msgs, Array(2).fill(`[${TAG}] onClientChange failed`), `funLog ${String(funLog)}`)
+                    assert.deepStrictEqual(wn.infos, Array(2).fill(infoOf('TypeError')))
+                    assert.deepStrictEqual(wn.counts, [2, 2])
                 }
                 await assertNoUnhandled()
             })
@@ -1427,6 +1440,7 @@ describe('api-server', function() {
                     let sink = mkSink()
                     let l = await lib({
                         funcs: makeFuncs(),
+                        authenticate: () => true,
                         funLog: wrap(sink.fn),
                         onClientChange: () => throwIt(newErr(TypeError)),
                     })
@@ -1448,14 +1462,16 @@ describe('api-server', function() {
         let r = await raw(l)
         let m = await r.rpc(func, null)
         let wire = r.raws.join('')
-        let wo = await new WComorSocketioClient({ url: l.url, ioSettings: { reconnection: false } })
+        let pm = new WComorSocketioClient({ url: l.url, ioSettings: { reconnection: false } })
+        let wo = await pm
         let s = await Promise.race([
             wo[func](null).then(
                 (v) => ({ state: 'resolved', v }),
                 (e) => ({ state: 'rejected', e }),
             ),
-            new Promise((resolve) => setTimeout(() => resolve({ state: 'pending' }), 1500)),
+            new Promise((resolve) => setTimeout(() => resolve({ state: 'pending' }), 15000).unref()), //上限僅防懸置
         ])
+        await pm.close()
         return { m, wire, s }
     }
 
@@ -1532,7 +1548,7 @@ describe('api-server', function() {
             ['message為空字串之物件', { message: '', code: 'E1' }, { err: 'unknown error' }],
             ['message為數字之物件', { message: 7 }, { err: '7' }],
             ['message為null之物件', { message: null }, { err: 'null' }],
-            ['只有cause之物件', { cause: new Error('why') }, { err: 'why' }],
+            ['只有cause之物件', { cause: new Error('why') }, { err: '{}' }],
             ['巢狀BigInt之物件', { v: 10n }, { err: '{"v":"10"}' }],
             ['深層物件', { a: { b: { c: { d: { e: { f: { g: 1 } } } } } } }, { err: '{"a":{"b":{"c":{"d":{"e":{"f":"[Deep]"}}}}}}' }],
             ['Date', new Date(Date.UTC(2020, 0, 2, 3, 4, 5)), { err: '2020-01-02T03:04:05.000Z' }],
@@ -1574,18 +1590,17 @@ describe('api-server', function() {
             await assertNoUnhandled()
         })
 
-        it('R14: filterFuncs拒絕含憑證之錯誤時, getFuncs與呼叫之回覆皆遮蔽憑證', async function() {
+        it('R14: filterFuncs拒絕含憑證之錯誤時, getFuncs與呼叫之回覆原文只有固定訊息, 不含錯誤文字', async function() {
             let l = await lib({
                 funcs: makeFuncs(),
-                filterFuncs: () => Promise.reject(withStack(new Error(CRED))),
+                filterFuncs: () => Promise.reject(withProps(`FILTER-MARK ${CRED}`, { code: 'E_MARK' })),
+                funLog: () => {},
             })
             let r = await raw(l)
-            let g = await r.rpc('getFuncs', null)
-            let m = await r.rpc('add', { p1: 1, p2: 2 })
-            assert.deepStrictEqual(g.output, { err: MASKED, name: 'Error' })
-            assert.deepStrictEqual(m.output, { err: MASKED, name: 'Error' })
-            assert.strictEqual(g.reject && m.reject, true)
+            assertFail(await r.rpc('getFuncs', null), FILTER_MSG_FIXED)
+            assertFail(await r.rpc('add', { p1: 1, p2: 2 }), FILTER_MSG_FIXED)
             assertNoLeak(r.raws.join(''))
+            assert.strictEqual(/MARK|mongodb|name|code/.test(r.raws.join('')), false)
             await assertNoUnhandled()
         })
 
@@ -1704,12 +1719,6 @@ describe('api-server', function() {
 
     describe('REG 合法呼叫之行為不變', function() {
 
-        it('REG: 內建伺服器提供預設測試檔web.html(已註冊inert)', async function() {
-            let l = await lib({ funcs: makeFuncs() })
-            let res = await l.server.inject({ method: 'GET', url: '/web.html' })
-            assert.strictEqual(res.statusCode, 200)
-        })
-
         it('REG: 巢狀函數名稱、多連線、filterFuncs隱藏與呼叫', async function() {
             let l = await lib({
                 funcs: makeFuncs(),
@@ -1725,7 +1734,7 @@ describe('api-server', function() {
             let m2 = await r2.rpc('add', { p1: 3, p2: 4 })
             assert.strictEqual(m2.output, 7)
             let m3 = await r2.rpc('addHide', { p1: 3, p2: 4 })
-            assert.deepStrictEqual(m3.output, { err: FUNC_MSG_FIXED })
+            assertFail(m3, FUNC_MSG_FIXED)
         })
 
         it('REG: 同一連線並行多個呼叫, 各依_id回覆', async function() {

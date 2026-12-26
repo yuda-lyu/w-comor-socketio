@@ -13,9 +13,11 @@ A http and websocket communicator in nodejs and browser. Mapping functions from 
 
 ## 何時用 / 不適用
 - 適用:瀏覽器或Node.js使用端經socket.io(含長輪詢退路,斷線自動重連)像呼叫本地函數一樣呼叫Node.js伺服端函數(輸入為單一物件)
-- 適用:呼叫失敗須依`err.code`分辨原因(伺服端函數拒絕、連線中斷、輸入無法序列化;無此函數或驗證不通過則為resolve `{ err }`)
+- 適用:呼叫失敗須依`err.code`分辨原因:伺服端未正常完成者(函數拒絕或拋錯、驗證不通過、無此函數或該token不可用、結果無法序列化)為`W_COMOR_REMOTE_ERROR`,再以`err.message`分辨;另有斷線、已關閉、輸入無法傳輸.四者皆為reject
 - 適用:以`opt.authenticate`、`opt.filterFuncs`依token把關,或以`opt.serverHapi`掛入既有hapi伺服器
-- 不適用:單次呼叫之輸入超過約1MB(socket.io之預設上限,本套件無選項可調)
+- 適用:要由程式停止伺服端(`close()`)與使用端(`client.close()`)
+- 不適用:由函數自行判斷呼叫者身分或其資料權限.函數只收到`input`,不知道呼叫者是誰;`input`內自報之身分不可當成授權依據;`opt.filterFuncs`限制的是「能呼叫哪些函數」,不是「能動哪些資料」
+- 不適用:單次呼叫之輸入很大.單則訊息預設至多1,000,000位元組,以`opt.maxMessageBytes`調整;超過者不執行,且使用端之該連線中斷(WebSocket由伺服端中斷;長輪詢由伺服端回413,使用端隨之中斷),該連線等待中之呼叫皆以`W_COMOR_DISCONNECTED`失敗,依設定自動重連後恢復
 - 不適用:瀏覽器頁面與伺服端不同來源且未經反向代理(伺服端未開socket.io之CORS,預設之長輪詢會被瀏覽器擋下)
 - 不適用:使用端要接收伺服端廣播或推播,請用`w-conver-socketio`
 - 不適用:不需長連線之呼叫,可用`w-comor-hapi`;大檔切片上傳與串流下載,請用`w-conver-hapi`
@@ -25,8 +27,8 @@ A http and websocket communicator in nodejs and browser. Mapping functions from 
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WComorSocketioClient | opt, [opt.url], [opt.token], [opt.ioSettings], opt.open, opt.close, opt.error, opt.reconn, [opt.debug], [opt.funLog] | 建立SocketIO使用者(Node.js與Browser)端物件 |
-| WComorSocketioServer | [opt], [opt.serverHapi], [opt.port], [opt.pathPolling], [opt.authenticate], [opt.filterFuncs], [opt.funcs], [opt.onClientChange], [opt.debug], [opt.funLog] | 建立socket.io伺服器 |
+| WComorSocketioClient | opt, [opt.url], [opt.token], [opt.ioSettings], [opt.open], [opt.close], [opt.error], [opt.reconn], [opt.debug], [opt.funLog] | 建立SocketIO使用者(Node.js與Browser)端物件 |
+| WComorSocketioServer | [opt], [opt.serverHapi], [opt.port], [opt.host], [opt.pathPolling], [opt.authenticate], [opt.filterFuncs], [opt.checkTimeoutMs], [opt.funcs], [opt.maxMessageBytes], [opt.onClientChange], [opt.debug], [opt.funLog], [opt.logDetail] | 建立socket.io伺服器 |
 
 <!-- wpt:api:end -->
 
@@ -53,22 +55,17 @@ function random(min, max) {
 
 let opt = {
     port: 8080,
-    authenticate: function(token) { 
-        //authenticate user by token
-        return new Promise(function(resolve, reject) {
-            setTimeout(function() {
-                resolve(true)
-            }, 1000)
-        })
+    authenticate: async (token) => {
+        //only true passes; anything else is refused
+        return ['token-of-user', 'token-of-admin'].includes(token)
     },
-    filterFuncs: function(token, funcs) {
-        //resolve funcs by authenticating user
-        return new Promise(function(resolve, reject) {
-            funcs = funcs.filter(function(v) {
-                return v.indexOf('Hide') < 0
-            })
-            resolve(funcs)
-        })
+    filterFuncs: async (token, funcs) => {
+        //list the functions each user may call; anything not listed stays closed, including functions added later
+        let allow = ['group.plus', 'group.div', 'add', 'minu']
+        if (token === 'token-of-admin') {
+            allow = [...allow, 'reset']
+        }
+        return funcs.filter((v) => allow.includes(v))
     },
     onClientChange: function(clients, opt) {
         console.log(`Server[port:${opt.port}] now clients: ${clients.length}`)
@@ -95,7 +92,7 @@ let opt = {
                 }, random(100, 3000))
             })
         },
-        'addHide': function({ p1, p2 }) {
+        'reset': function({ p1, p2 }) {
             return new Promise(function(resolve, reject) {
                 setTimeout(function() {
                     resolve(p1 + p2)
@@ -112,18 +109,26 @@ let opt = {
     },
 }
 
+//resolves once the server is listening, and rejects when an option is invalid or the server can not start
 new WComorSocketioServer(opt)
+    .then(function(srv) {
+        console.log(`Server[port:${srv.port}] started`)
+        //srv.close() stops the server
+    })
+    .catch(function(err) {
+        console.log(err)
+    })
 ```
 
 #### Example for `w-comor-socketio-client`:
 > **Link:** [[dev source code](https://github.com/yuda-lyu/w-comor-socketio/blob/master/scla.mjs)]
 ```alias
-import WComorSocketioClient from 'w-comor-socketio/dist/w-comor-socketio-client.umd.js'
+import WComorSocketioClient from 'w-comor-socketio/src/WComorSocketioClient.mjs'
 
 //opt
 let opt = {
     url: 'http://localhost:8080',
-    token: '*',
+    token: 'token-of-user',
     open: function() {
         console.log('client nodejs: open')
     },
@@ -138,8 +143,9 @@ let opt = {
     },
 }
 
-//WComorSocketioClient
-new WComorSocketioClient(opt)
+//WComorSocketioClient, keep the returned Promise to call client.close() later
+let client = new WComorSocketioClient(opt)
+client
     .then(function(wo) {
         console.log('client nodejs: funcs: ', wo)
         
@@ -202,7 +208,7 @@ Add script for w-comor-socketio-client.
 //opt
 let opt = {
     url: 'http://localhost:8080',
-    token: '*',
+    token: 'token-of-user',
     open: function() {
         console.log('client web: open')
     },
@@ -277,54 +283,142 @@ new WComorSocketioClient(opt)
 import WComorSocketioServer from 'w-comor-socketio/dist/w-comor-socketio-server.umd.js'
 import WComorSocketioClient from 'w-comor-socketio/src/WComorSocketioClient.mjs'
 
-//伺服端
-new WComorSocketioServer({
+//伺服端, 只供本機使用故設host
+let srv = await new WComorSocketioServer({
     port: 8080,
+    host: '127.0.0.1',
+    authenticate: async (token) => token === 'token-of-user', //只有true才通過
     funcs: {
         add: async ({ p1, p2 }) => p1 + p2,
     },
 })
 
-//使用端
-new WComorSocketioClient({ url: 'http://localhost:8080' })
-    .then(async (wo) => {
-        let r = await wo.add({ p1: 1, p2: 2 })
-        console.log(r)
-        // => 3
-        process.exit(0) //示範用: 伺服端與使用端未提供停止方法
-    })
+//使用端, 保留client之參考才可關閉
+let client = new WComorSocketioClient({ url: 'http://127.0.0.1:8080', token: 'token-of-user' })
+let wo = await client
+console.log(await wo.add({ p1: 1, p2: 2 }))
+// => 3
+
+//關閉
+await client.close()
+await srv.close()
 ```
 
+- 每次呼叫皆須接住reject(`await`置於`try/catch`,或`.catch`),未接住者成為未處理之rejection,Node.js預設使行程結束
+- 要表達驗證不通過請回`false`;`opt.authenticate`拋錯與reject代表檢查本身失敗,同樣不通過並會留紀錄(交`opt.funLog`,未給則`console.warn`)
+- `new WComorSocketioServer(opt)`回傳之Promise須`await`或`.catch`:選項無效或啟動失敗(如埠被占用)時reject,未接住者成為未處理之rejection而使行程結束
+- 未給`opt.host`即監聽全部網路介面;只供本機使用者應設`opt.host: '127.0.0.1'`
+- 伺服端不提供任何檔案,自建之hapi伺服器對socket.io以外之路徑皆回404;要由同一個埠提供網頁者,自建hapi伺服器加入路由後以`opt.serverHapi`給予(範例見`srv.mjs`)
+- `client.close()`掛在建構所回傳之Promise上,`.then()`所回傳之新Promise沒有此方法,故須保留原Promise
+- 使用端之`opt.url`須為`協定://主機:埠`之形式,其後只可接`/`、查詢參數與`#`,不可接其他路徑(socket.io把路徑當成命名空間,永遠連不上;反向代理之子路徑請用`opt.ioSettings.path`):協定為`http`、`https`、`ws`或`wss`;主機只含英數、`-`、`_`、`.`,或為方括號內之IPv6位址(如`http://[::1]:8080`);其內之使用者名稱與密碼不使用,身分請用`opt.token`,兩者內之`/`、`\`、`?`、`#`須以百分比編碼(未編碼者即為主機段之結束);頭尾空白會先去除,其餘任何一處不可含空白或控制字元。於瀏覽器另可用相對網址:`/`、`/?a=1`或`//主機:埠`,未寫者取自頁面
+- 使用端之`opt.ioSettings.path`須為以`/`起首之字串,如`/my-path/`,未給、`null`與空字串取預設;伺服端以`opt.pathPolling`給同一路徑(由反向代理改寫路徑者除外)
+- 不支援`opt.ioSettings.retries`(socket.io-client之重送):一律以0建立,給了0以外之值者於`opt.debug: true`時警告一次;`ackTimeout`因此沒有作用。須重試者請由程式自行再次呼叫
+- 輸入與函數之結果以JSON傳輸:`undefined`(含未給輸入者)以`null`傳輸;函數、類別、`Symbol`與`toJSON`回傳`undefined`者無法傳輸,`BigInt`與循環參照亦同.輸入無法傳輸者不送出,該次呼叫以`W_COMOR_INVALID_INPUT`失敗;結果無法傳輸者以`W_COMOR_REMOTE_ERROR`失敗,訊息為`can not serialize output`
+- 使用端之回呼(`opt.open`、`opt.close`、`opt.error`、`opt.reconn`)拋錯時,該錯誤照樣拋出(Node.js預設使行程結束),但不影響自動重連與各呼叫之結果
+- 伺服端只收文字訊息,收到二進位者中斷該連線;使用端之輸入皆以JSON文字送出
+- `opt.maxMessageBytes`以實際傳輸之位元組計,JSON內之引號與反斜線因跳脫而各多算;超過者以WebSocket送出時由伺服端中斷該連線,以長輪詢送出時由伺服端回413,本套件之使用端隨之中斷並依設定重連
+- 函數名稱以路徑解讀(同`lodash`之`toPath`):`a.b`與`a["b"]`指同一處,使用端只提供其一;各層皆為一般物件,`a.0`之`a`亦不是陣列
+- 一個函數名稱可為另一名稱之前段(如`user`與`user.group`),使用端兩者皆可呼叫,與`opt.funcs`內之次序無關。下列名稱略過而無法呼叫,其餘照常可用:下層名稱與函數本身之屬性同名者(如有`user`時之`user.name`、`user.length`),以及任一段為`constructor`、`prototype`或`__proto__`者
+- 伺服端函數之頂層名稱不可用`then`:使用端略過該名稱而無法呼叫(操作物件由Promise交出,含名為`then`之函數者會被當成Promise);`then.x`與`a.then`可用
+- `getFuncs`為保留名稱(使用端以此取得函數名單):`opt.funcs`內有此名稱之函數時不列入名單,啟動時提示一次,其餘函數照常
+- 自寫伺服端者:回覆須帶與請求相同之`_id`,正常完成者帶`output`,沒有完成者另帶`reject: true`,兩者皆無者該次呼叫以`invalid reply`失敗;對函數名稱`getFuncs`之回覆,其`output`須為`{ sys: 'sys', funcs: 名稱陣列 }`,其他形狀視為取得名單失敗
+- `opt.debug: true`時,給了而無效因而改用預設之選項各警告一次;`debug`、`funLog`、`logDetail`三者本身無效者除外
+- 取得函數名單失敗(如驗證不通過)只經`opt.error`通知,建構之Promise不落定;未給`opt.error`者看不出原因
+- 部署:每則訊息才驗證token,連線本身不驗證,亦不限制連線數,請於伺服端之前(反向代理、防火牆)限制
+
+## Breaking changes (after 1.0.106)
+
+**The server and the client must be upgraded together.** Whether a refused call rejects is decided by the server: with an upgraded server, a client that is not upgraded rejects too; with an older server, an upgraded client still gets a resolved `{ err }`.
+
+| Item | Before | Now | What to do |
+| --- | --- | --- | --- |
+| A refused call (the token is not accepted, or the function does not exist or is not allowed for the token) | The call **resolved** `{ err: 'can not authenticate token' }` or `{ err: 'can not find function' }` | The call **rejects** with an `Error`: `err.code === 'W_COMOR_REMOTE_ERROR'` and `err.message` is the same text. A function that itself resolves `{ err }` is unchanged: the call still resolves that data | Replace `let r = await wo.f(input); if (r.err) { ... }` with `try { ... } catch (err) { ... }` or `.catch`. A call without either becomes an unhandled rejection |
+| Result of `opt.authenticate` (server) | Any truthy value passed, for example a user object, `1` or a string | Only `true` passes, returned directly or by a Promise. Everything else is refused, so a function that returns a user object refuses **everyone** after the upgrade | Return `true` to accept and `false` to refuse. A throw, a rejection or a result that is not a boolean means that the check itself failed; it is refused and reported to `opt.funLog` |
+| Time limit of `opt.authenticate` and `opt.filterFuncs` (server) | None: a check that never finished left the call waiting | `opt.checkTimeoutMs`, 10000 ms by default, for each run of each function. A check that takes longer counts as failed. The limit has no effect on a synchronous function: it can not be interrupted, and its result is used however long it took. An asynchronous one still runs to its end, but its result is dropped | Set `opt.checkTimeoutMs` if your check needs more than 10 seconds |
+| `opt.filterFuncs` throws, rejects, or its result is not an array (server) | The text of the error was sent to the client (`err.remoteName` and `err.remoteCode` too) | The call rejects with the fixed message `can not filter functions`, no function runs, and the reason is reported to `opt.funLog` on the server only | Do not read the reason on the client |
+| `new WComorSocketioServer(opt)` | Returned an empty object at once | Returns a Promise. It resolves to `{ port, close }` once the server is listening | Use `await` or `.then` to get `port` and `close` |
+| An invalid option (server) | Threw an error | The Promise rejects with the same error; nothing is thrown | Use `await` or `.catch` |
+| The server can not start, for example the port is in use | Reported to `opt.funLog` with `reason: 'start'`, and the program went on | The Promise rejects with the original error (its `code` is kept) and the failure is not reported to `opt.funLog` (the notices about a missing `opt.authenticate` or a function named `getFuncs` may already have been printed). The `upgrade`, `close` and `listening` listeners added to `opt.serverHapi` are removed first; its `request` listener and `onRequest` extension stay, and answer only requests to the path of this service or without a path. When nothing handles the rejection, the process ends | Use `await` or `.catch` |
+| `opt.pathPolling` that is not a string starting with `/` (server), for example `'my-path/'` or a number | `'my-path/'` was used, and no client could connect; other values meant the default path | The Promise rejects with `invalid opt.pathPolling: must be a string starting with /`. `undefined`, `null` and an empty string mean the default path `/socket.io` | Start it with `/`, for example `'/my-path/'` |
+| `opt.serverHapi` (server) | `listener` was hardly checked: with a wrong one nothing was attached and nothing was reported. A getter that throws meant that it was not given, so an own server was started. `opt.port` was not read | It must have `start` and `ext` functions, and its `listener` must have `listen` and `listeners` functions; anything else, also a getter that throws, is refused with `invalid opt.serverHapi: must be a hapi server`. `opt.port` and `opt.host` are not used but still checked | Pass a real hapi server, and leave out invalid `port` and `host` |
+| `opt.funcs` is a class instance or an object made by `Object.create(proto)` (server) | Its own functions were used | Treated as not given: every call gets `can not find function`. A plain object, `Object.create(null)` and a module namespace (`import * as funcs`, new) are used. When `opt.funcs` or a member of it can not be read (a getter that throws, a revoked `Proxy`), the Promise rejects with `invalid opt.funcs: must be a readable object` | Pass a plain object, for example `{ ...instance }` for its own functions |
+| A function named `getFuncs` in `opt.funcs` (server) | It was in the function list, but a call to it got the function list and the function never ran | It is not in the list, and one line is printed when the server starts (`opt.funLog` or `console.warn`, `reason` is `'reservedName'`). The other functions can be used | Rename the function |
+| Fields of a reply (server) | The fields of the request (`token`, `func` and any extra field) plus `output` | Only `_id`, `output` and, for a call that did not finish normally, `reject: true` | Hand-written socket.io clients: read only these fields |
+| A message that is not JSON (server) | Answered with `can not find function`, or with `can not authenticate token` when the token is not accepted | Not answered, like JSON that is not an object | Send a JSON object |
+| A binary message, or a message with a binary part (server) | Answered like a message that is not JSON | Only text messages are accepted: the connection is closed, and nothing is answered | Hand-written socket.io clients: send the request as JSON text. The client of this package always sends text |
+| `/web.html`, `/dist/w-comor-socketio-client.umd.js` and its `.map` (server without `opt.serverHapi`) | Served from the working directory of the process | Not served: the server has no route of its own, and every path but the one of socket.io gets 404 | Create a hapi server with your own routes and pass it as `opt.serverHapi`; `srv.mjs` is an example |
+| `/socket.io/socket.io.js` and the other client files that come with socket.io (server) | Served, also with `opt.serverHapi` | Not served | Use the client of this package, or take these files from `socket.io-client` |
+| `opt.funLog` for runtime failures (server) | `(msg, { fn, reason })`, and `msg` ended with the error class and code, for example `onClientChange failed (TypeError)`; a failure to send a reply was printed by `console.log` | `(msg, { fn, reason, errType, errCode }, err)`: `msg` is a fixed text without the class, `errCode` is there only for a known code (a system code, or `TIMEOUT` for a check that took too long), and `err` is the error with credentials masked, so it **contains the error message**. Without `funLog`, `console.warn` gets the first two; with `opt.logDetail: true` (new) it gets `msg` and the masked error. `reason` is `'authenticate'`, `'filterFuncs'`, `'onClientChange'`, `'execFunction'`, `'send'`, `'noAuthenticate'` or `'reservedName'`; `'start'` is gone | Match `reason` and `errType`, not the text. Do not send `err` to a public place |
+| `opt.url` given but invalid (client): an empty string, a number, a boolean, an object, an array, a function, a getter that throws | The default `http://localhost:8080` was used, so the token was sent there | The Promise rejects with `invalid opt.url: must be a non-empty string` and nothing is connected. `undefined` and `null` still mean the default | Pass a non-empty string or leave it out, and handle the rejection |
+| `opt.url` that is not of the form `protocol://host` (client), for example `'localhost:8080'` (the protocol is missing), `'http:/myhost'` or `'http:///myhost'` (one or three slashes), `'http://'` (no host), or a protocol other than `http`, `https`, `ws` and `wss` | Accepted. In Node.js the host was not the one you wrote. In a browser a missing protocol was taken from the page | The Promise rejects with `invalid opt.url or opt.ioSettings: can not create a connection` and nothing is connected. The protocol may be in upper case, which was not understood before. In a browser `/`, `/?a=1` and `//myhost:8080` can still be used: what you leave out comes from the page | Write the protocol, two slashes and the host, for example `http://localhost:8080` |
+| `opt.url` whose host has anything but letters, digits, `-`, `_` and `.` (client), for example `'http://${host}:8080'` when the variable was not filled in, or several hosts joined by commas; a host longer than 253 characters or with a part longer than 63; port `0`, or a port that is not a number up to `65535`; a backslash after the host | Accepted | The Promise rejects with the same error and nothing is connected, because the underlying package cuts such a host. An IPv6 address in brackets is fine, and a name in another script is changed to its `xn--` form first. The user name and the password are not used, as before; percent-encode `/`, `\`, `?` and `#` in them, because each of these ends the host | Write one host without percent-encoding, and the real port |
+| `opt.url` with white space or a control character inside it, such as a tab or a line break (client) | Accepted, with the tabs and line breaks removed | The Promise rejects with `invalid opt.url or opt.ioSettings: can not create a connection` and nothing is connected. White space at both ends is still removed | Percent-encode them (`%20`), and check that the address is read from your settings in one piece |
+| `opt.url` with a path (client), for example `'http://myhost:8080/api'`, or `'/api'` in a browser | Accepted, but it never worked: socket.io reads the path as a namespace, and the server of this package has only the root one. `opt.error` got `Invalid namespace`, and the Promise stayed pending | The Promise rejects with `invalid opt.url or opt.ioSettings: can not create a connection` and nothing is connected. After the host and the port only `/`, a query and a `#` part are accepted; `//`, `/./` and `/%2f` are paths too | Take the path out of `opt.url`. For a sub path of a reverse proxy set `opt.ioSettings.path`, for example `'/my-path/'`, and give the server the same value in `opt.pathPolling` unless the proxy rewrites the path |
+| `opt.ioSettings` given but not a plain object (client) | `{}` was used, so the default path was connected | The Promise rejects with `invalid opt.ioSettings: must be a plain object` and nothing is connected | Pass a plain object or leave it out |
+| `opt.ioSettings.path` that is not a string starting with `/` (client), for example `'my-path/'` or a number | Accepted. When `opt.url` had no port, another host than the one you wrote was connected; when it had one, nothing could be connected | The Promise rejects with `invalid opt.url or opt.ioSettings: can not create a connection` and nothing is connected. `undefined`, `null` and an empty string mean the default path | Start it with `/`, for example `'/my-path/'` |
+| `opt.ioSettings.retries` (client) | Passed to socket.io-client, whose resending does not work with the replies of this package | Not supported: always `0`, with one warning when `opt.debug` is `true` and another value is given. `ackTimeout` has no effect for this reason | Leave it out, and call again in your own code when a call fails |
+| socket.io-client can not even create the connection (client), for example `ioSettings.parser` is not a parser | Printed to the console, and the Promise stayed pending | The Promise rejects with `invalid opt.url or opt.ioSettings: can not create a connection` | Handle the rejection |
+| Getting the function list is refused (client), because the token is not accepted | Nothing was reported, and the Promise stayed pending | `opt.error` is called once for each connection with an `Error` whose `code` is `W_COMOR_REMOTE_ERROR`. The Promise still stays pending and the connection is kept | Handle it in `opt.error` |
+| An input that JSON can not carry at all (client): a function, a class, a `Symbol`, or an object whose `toJSON` returns `undefined` | The request was sent without the input, so the function ran and got `undefined` | The call rejects with `W_COMOR_INVALID_INPUT` and `can not serialize input`, and nothing is sent. `undefined` and a call without an input are still sent as `null` | Pass a value that JSON can carry |
+| A reply that has the `_id` of a waiting call but neither `output` nor `reject: true` (client) | Ignored, and the call stayed pending | The call rejects with `W_COMOR_REMOTE_ERROR` and `invalid reply`. A server of this package never sends such a reply | Hand-written servers: always send `output` |
+| `err.message` of `W_COMOR_INVALID_INPUT` (client) | Contained the function name and the native error text | `can not serialize input`, or `can not send: <function name>` when socket.io throws while sending | Match `err.code` |
+| `err.message` of a failed call when the other end sent no usable text (client) | `''`, `'null'` or `'[object Object]'`; some replies left the call pending | `'unknown error'`, or the JSON of the value. A server of this version always sends a text | Nothing |
+| A function named `then` (client) | The Promise stayed pending | The name is skipped and the other functions can be used. `then.x` and `a.then` can be used | Rename the function |
+| A function name with a number as one part, such as `a.0` (client) | `a` was an array, unless another name below it was added first | `a` is a plain object. The call `wo.a[0](input)` stays the same, and `a.length` can be a name too | Use `Object.keys(wo.a)` instead of the length or the methods of an array |
+| A function name with brackets, such as `a["b"]` (client) | Read as a path only when the brackets were a pair. Of two names for one place, such as `a.b` and `a["b"]`, the later one in the list was used | Always read as a path, by the rules of `toPath` of `lodash`: a bracket that is not part of a pair only separates the parts, so `a[` is offered as `a`. Of two names for one place the shorter one is used, in any order of the list | Do not use brackets in a name |
+| A request whose target has no path (server) | Was passed to hapi | Answered with HTTP 400, also with `opt.serverHapi`; other requests are not changed. A target written as `http://host` counts as the path `/` | Nothing |
+| A key of `opt` that this package does not know, with `opt.debug: true` (server and client) | Ignored silently | Still ignored, with a warning such as `[w-comor-socketio WComorSocketioServer] invalid opt.hosts: unknown option, ignored` | Fix the name of the key, or remove it |
+| The examples of this package | `authenticate` accepted everyone, and `filterFuncs` hid the functions whose name contains `Hide` | `authenticate` compares the token, and `filterFuncs` lists the names each user may call. The clients use the token `'token-of-user'` | If you copied the old example, list the allowed names: with the old one a function added later is open to everyone |
+
+### New
+* `srv.close()` (server): refuses new connections, ends all connections and stops the server. Calls still waiting reject with `W_COMOR_DISCONNECTED` on the client, and clients reconnect by their own settings. A server given by `opt.serverHapi` is not stopped, and its other routes keep working; new connections to this service then get HTTP 403 with long polling and 400 with WebSocket. A request that is still waiting for `opt.authenticate` or `opt.filterFuncs` runs its function when the check passes, and its result is not sent. A client that is still connecting is dropped. What this package attached to `opt.serverHapi` is removed. Calling it again returns the same Promise, also inside `opt.onClientChange`, whose last call then gets an empty array.
+* `client.close()` (client): stops reconnecting and ends the connection. Calls still waiting, and calls made afterwards, reject with `W_COMOR_CLOSED` (new). No callback is called after it, and what socket.io has not sent yet is dropped. It is a method of the Promise returned by the constructor; the Promise returned by `.then()` does not have it.
+* `opt.host` (server): the address to listen on. Set `'127.0.0.1'` when only this computer uses the service. Without it the server listens on all network interfaces, as before. A value that is given but is not a non-empty string rejects the Promise.
+* Port `0` (server): the system chooses a free port; read it from `port` of the resolved object. The `opt` passed to `onClientChange` still holds the `0` you gave. The error text for an invalid port now says `must be an integer from 0 to 65535`.
+* `opt.checkTimeoutMs` and `opt.logDetail` (server): see the table.
+* `opt.maxMessageBytes` (server): the largest message accepted from a client, 1000000 bytes by default (the same as before), up to 2147483647. The bytes that are really sent are counted, so each quotation mark and each backslash in the JSON counts as more than one. A larger one is not run. With WebSocket the server closes the connection; with long polling the server answers HTTP 413, and the client of this package then closes the connection and reconnects by its settings. Replies are not limited.
+* A callback (`opt.open`, `opt.close`, `opt.error` or `opt.reconn` of the client) that throws no longer stops the reconnection, the function list or the calls. The error is still thrown, so in Node.js it ends the process unless you handle it.
+* A notice when `opt.authenticate` is not given (server): the service still accepts everyone, and one line is printed when it starts (`opt.funLog` or `console.warn`, `reason` is `'noAuthenticate'`). It does not depend on `opt.debug`.
+
+### Fixes
+* The functions of the client no longer depend on the order of the function list. A name may be the front part of another one, such as `user` and `user.group`, and both can be called (before, one could replace the other). A name that can not be offered is skipped and the other functions can be used: a name that a function already has by itself (`user.name` when there is `user`), and a name with `constructor`, `prototype` or `__proto__` as one of its parts, which leaves no empty object either.
+* An input and a result are serialized once, so their `toJSON` runs once, and what is checked is what is sent.
+* The result of `opt.filterFuncs` is read by its elements only: a `filter` method that the array itself has is not called, and an array without one can be used (server).
+* The query of `opt.url` may have `[` and `]`, for example `http://myhost:8080/?a[0]=1` (client). Before, the host was cut.
+* `opt.onClientChange` gets a copy of the list of clients, so changing it no longer affects the next calls.
+* A call always settles in these cases too (client): changing `reconnection` in your `ioSettings` object after the client is created (the change has no effect), a call made after the heartbeat has expired but before the disconnection is noticed (it is sent after the reconnection and gets its reply), a reconnection that the server refuses for good (`W_COMOR_DISCONNECTED`), and an input that calls `client.close()` while it is being serialized (`W_COMOR_CLOSED`).
+* The address printed when the server starts has brackets around an IPv6 address.
+
 ## Breaking changes (1.0.93)
-Fixes for remote messages, authentication, function lists and options. Valid calls keep their behavior and message format (`token`, `_id`, `func`, `input`, `output`); the changes below only affect invalid input, failures, and the wording of error text.
+Fixes for remote messages, authentication, function lists and options. Valid calls keep their behavior and message format; the changes below only affect invalid input, failures, and the wording of error text. Items changed again later are marked; see [after 1.0.106](#breaking-changes-after-10106).
 
 ### Server (`w-comor-socketio-server`)
-* `opt` is read once when the server is created and must be a plain object, otherwise an error is thrown.
-* `opt.port` must be an integer from 1 to 65535 (a numeric string is accepted). When omitted, `8080` is used and it is the port actually given to hapi (before, an omitted port made hapi pick a random port). When given but invalid (`0`, `70000`, `Infinity`, `'0x10'`, `1.5`, `true`...), an error is thrown instead of silently using the default. `opt.port` is not read when `opt.serverHapi` is given.
-* `opt.authenticate`, `opt.filterFuncs` and `opt.serverHapi` throw an error when given but invalid (before, they were silently ignored: no authentication, no filtering, an own server on another port). The check is made when the server is created: a given `opt.authenticate` or `opt.filterFuncs` that is not a function throws `invalid opt.authenticate: must be a function` or `invalid opt.filterFuncs: must be a function` (fixed text, the given value is not echoed; `undefined` and `null` mean not given).
-* `opt.authenticate` that rejects, throws, or resolves a falsy value makes the call fail with `{ err: 'can not authenticate token' }`; it may also return a non-Promise.
-* `opt.filterFuncs(token, funcs)` is now evaluated per token and enforced when a function is called: a token can only call the functions its own list contains, and one token's list never changes another token's list. `funcs` is a copy; the result must be an array and names not in `opt.funcs` are dropped. When it rejects, throws, or returns a non-array, that call gets an error reply.
+* `opt` is read once when the server is created and must be a plain object, otherwise it is refused (now by rejecting the returned Promise; see after 1.0.106).
+* `opt.port` must be an integer (a numeric string is accepted). When omitted, `8080` is used and it is the port actually given to hapi (before, an omitted port made hapi pick a random port). When given but invalid (`70000`, `Infinity`, `'0x10'`, `1.5`, `true`...), it is refused instead of silently using the default. The range, and what happens with `opt.serverHapi`, changed after 1.0.106.
+* `opt.authenticate`, `opt.filterFuncs` and `opt.serverHapi` are refused when given but invalid (before, they were silently ignored: no authentication, no filtering, an own server on another port). The messages are fixed, for example `invalid opt.authenticate: must be a function`; the given value is not echoed, and `undefined` and `null` mean not given.
+* `opt.authenticate` that rejects or throws makes the call fail with `can not authenticate token`; it may also return a non-Promise. Which results pass, and how the call fails, changed after 1.0.106.
+* `opt.filterFuncs(token, funcs)` is now evaluated per token and enforced when a function is called: a token can only call the functions its own list contains, and one token's list never changes another token's list. `funcs` is a copy; the result must be an array and names not in `opt.funcs` are dropped. For a check that fails, see after 1.0.106.
 * Messages that are not JSON objects (`null`, numbers, strings, arrays) are ignored without a reply.
-* A function that rejects or throws is answered with `reject: true` and `output: { err, name, code? }` (no stack), and the client call rejects with `W_COMOR_REMOTE_ERROR`. Before, the server raised an unhandled rejection (which ends the process by default) and the client call never settled. Output that cannot be serialized (BigInt, circular) is answered the same way with the fixed `err` `can not serialize output` (the native serialization message is not sent). A rejected value that cannot even be read or turned into text (a throwing `toString`, a throwing `message` getter, a revoked Proxy) is answered with the fixed `err` `unknown error`. The `reject` flag of a reply is set only by the server; a `reject` field sent in a request is not copied into the reply.
+* A function that rejects or throws is answered with `reject: true` and `output: { err, name, code? }` (no stack), and the client call rejects with `W_COMOR_REMOTE_ERROR` (before, the client call never settled). Output that cannot be serialized (BigInt, circular) is answered the same way with the fixed `err` `can not serialize output` (the native serialization message is not sent). The `reject` flag of a reply is set only by the server; a `reject` field sent in a request is not copied into the reply.
 * The error text for an unknown function and a failed authentication is now fixed (`can not find function`, `can not authenticate token`; the same wording as `w-comor-hapi`); it no longer echoes the function name or the token. Code that matched the old text (`can not find: <name>`) must be updated.
-* A failure at run time no longer ends the process or breaks a request: when the server cannot start (for example the port is in use, also when the `opt.serverHapi` server fails to start) and when `opt.onClientChange` throws or returns a rejected Promise, it is reported through `opt.funLog(msg, { fn, reason })` (`console.warn` when `opt.funLog` is not a function) and the server goes on. `reason` is `'start'` or `'onClientChange'`; `msg` is a fixed text plus a safe summary of the error, for example `[w-comor-socketio WComorSocketioServer] server start failed (Error EADDRINUSE)`: only the error class and code, never the error message, the stack or request content. The report does not depend on `opt.debug`. Before, a start failure was an unhandled rejection (the process ends by default), and an `opt.onClientChange` that throws at connection time left that client's calls unanswered (its message listener was never registered) and raised an uncaught exception. A server whose start failed does not serve; handle it from the report.
-* Entries of `opt.funcs` that are not functions are ignored; `opt.funcs` that is not an object is treated as not given.
-* `opt.serverHapi`: the server must have `start` and `listener`. This package attaches socket.io to its `listener` and starts it when it is not started yet. If you start the server yourself, start it before creating this server (starting a server that is already starting fails).
+* A failure of `opt.onClientChange` (it throws or returns a rejected Promise) no longer ends the process or breaks a request: it is reported through `opt.funLog` (`console.warn` when `opt.funLog` is not a function) and the server goes on. The report does not depend on `opt.debug`. The arguments of `opt.funLog`, and what happens when the server cannot start, changed after 1.0.106.
+* Entries of `opt.funcs` that are not functions are ignored; `opt.funcs` that is not a plain object is treated as not given.
+* `opt.serverHapi`: this package attaches socket.io to its `listener` and starts it when it is not started yet. If you start the server yourself, start it before creating this server (starting a server that is already starting fails).
 
 ### Client (`w-comor-socketio-client`)
-* `opt` is read once and is no longer written back (`opt.url`, `opt.token` and `opt.ioSettings` are not filled in any more); `opt.token` must be a non-empty string (otherwise `'*'`), `opt.ioSettings` a plain object, and `opt.open`, `opt.close`, `opt.error`, `opt.reconn` functions.
-* A call rejects with an `Error` whose `code` is `W_COMOR_INVALID_INPUT` (input that cannot be serialized, or socket.io throws while sending; nothing is sent), `W_COMOR_DISCONNECTED` (the connection was lost before the reply, or the connection is permanently gone) or `W_COMOR_REMOTE_ERROR` (the function rejected or threw on the server; `remoteName` and `remoteCode` carry the server-side error name and code). Before, such calls never settled. Calls made while disconnected but still reconnecting are buffered by socket.io and sent after reconnection.
+* `opt` is read once and is no longer written back (`opt.url`, `opt.token` and `opt.ioSettings` are not filled in any more); `opt.open`, `opt.close`, `opt.error` and `opt.reconn` must be functions, otherwise they are treated as not given. An invalid `opt.token`, `opt.url` or `opt.ioSettings` is refused (see the later sections).
+* A call rejects with an `Error` whose `code` is `W_COMOR_INVALID_INPUT` (input that cannot be serialized, or socket.io throws while sending; nothing is sent), `W_COMOR_DISCONNECTED` (the connection was lost before the reply, or the connection is permanently gone) or `W_COMOR_REMOTE_ERROR` (the server answered with a failure; when the function itself rejected or threw, `remoteName` and `remoteCode` carry the server-side error name and code). Before, such calls never settled. Calls made while disconnected but still reconnecting are buffered by socket.io and sent after reconnection.
 * The connection is permanently gone when reconnection was given up (`ioSettings.reconnectionAttempts` used up), when `ioSettings.reconnection` is `false` and the connection is lost, or when the server closes the connection on purpose (socket.io-client does not reconnect then). Calls still waiting, and calls made afterwards, reject at once with `W_COMOR_DISCONNECTED` (before, they were buffered by socket.io and never settled). There is no way to revive such a client; create a new one.
 * A reply whose `output` is `0`, `false`, `''` or `null` now resolves the call (before, it never settled).
 * `opt.reconn` is now called after a reconnection (socket.io-client v3 and later emit `reconnect` on the manager, not on the socket, so it was never called before).
 * `opt.error` is now called when the connection fails (server not reachable, connection refused by the server, and each failed automatic reconnection attempt), with the error socket.io-client reports as `connect_error`; it is still called when the function list cannot be obtained. Before, `opt.error` was attached to the socket `error` event, which socket.io-client v4 never emits, so connection failures were never reported. With the default automatic reconnection it can be called once per attempt while the server is down.
 
 ## Breaking changes (after 1.0.105)
-Error replies are built with `cvErr` of `wsemi`, a function result that cannot be transmitted now rejects the call instead of leaving it waiting, and an invalid `opt.token` is refused. Valid calls keep their behavior and message format.
+Error replies of functions are built with `cvErr` of `wsemi`, a function result that cannot be transmitted now rejects the call instead of leaving it waiting, and an invalid `opt.token` is refused. Valid calls keep their behavior and message format.
 
 ### Server (`w-comor-socketio-server`)
-* `opt` may be omitted (`undefined` or `null`); every key then takes its default (before, an error was thrown). A given `opt` that is not a plain object still throws `invalid opt: must be a readable object`.
-* A rejected or thrown value (from a function or from `opt.filterFuncs`) still gives `reject: true` with `output: { err, name?, code? }` and no stack, now converted by `cvErr`:
+* `opt` may be omitted (`undefined` or `null`); every key then takes its default. A given `opt` that is not a plain object is still refused with `invalid opt: must be a readable object`.
+* A value rejected or thrown by a function still gives `reject: true` with `output: { err, name?, code? }` and no stack, now converted by `cvErr` (for `opt.filterFuncs`, see after 1.0.106):
 
 | Rejected or thrown value | Before | Now |
 | --- | --- | --- |
@@ -337,11 +431,11 @@ Error replies are built with `cvErr` of `wsemi`, a function result that cannot b
 
 * Other results that also differ, by the same `cvErr` rules:
     * An `Error` with an empty or non-string `name` has no `name`; with a non-string `message` its `err` is the name; with `message` and `name` both empty, and for a rejected `''`, `err` is `unknown error` (before `''`). A rejected `NaN` or `Infinity` gives `'NaN'` or `'Infinity'` (before `'null'`).
-    * Objects: `{ message: '' }` gives `unknown error`, `{ message: 7 }` gives `7`, `{ message: null }` gives `null`, an object with only `cause` gives the cause's message, one whose `message` is a function gives `[Function]`.
+    * Objects: `{ message: '' }` gives `unknown error`, `{ message: 7 }` gives `7`, `{ message: null }` gives `null`, an object with only `cause` gives `{}` (the `cause` is not sent), one whose `message` is a function gives `[Function]`.
     * Circular structures give JSON with `[Circular]` (before `[object Object]`), an object that appears twice is also `[Circular]` the second time, nested `BigInt` becomes a string, objects nested beyond 6 levels are cut to `[Deep]`, `Date` is ISO text without quotes, `RegExp` is its literal, `Map` and `Set` give `[object Map]` and `[object Set]`, `Buffer` gives `[Binary n bytes]`, an object whose `toJSON` returns `undefined` gives `unknown error`, and one whose `toJSON` returns a string gives that string without quotes.
     * A value that cannot be read no longer always gives `unknown error`: a throwing `message` accessor gives `[Getter/Setter]`, a revoked Proxy gives `***`.
 * A function result that cannot be transmitted (a function or class, a `Symbol`, or a value whose `toJSON` returns `undefined`) is answered with `reject: true` and `output: { err: 'can not serialize output' }`, like `BigInt` and circular structures, and the client call rejects with `W_COMOR_REMOTE_ERROR` (before, the reply had no `output` and the call never settled). A function that returns `undefined` is still answered with `output: null`.
-* A request whose `_id` cannot be serialized again (extremely deep nesting) is answered with `reject: true` and `output: { err: 'can not serialize output' }` without `_id`. Before, one such message ended the server process, even with an invalid token; upgrade servers that are reachable from untrusted networks.
+* A request whose `_id` cannot be serialized again is answered with `reject: true` and `output: { err: 'can not serialize output' }` without `_id`. Upgrading is recommended for servers that are reachable from untrusted networks.
 
 ### Client (`w-comor-socketio-client`)
 * `opt.token` identifies the user. When it is given but invalid (anything but a non-empty string without lone surrogate code units, or a getter that throws), the Promise returned by the constructor rejects with `invalid opt.token: must be a non-empty well-formed string` and no connection is made (before, `'*'` was used instead, connecting under another identity). `undefined` and `null` still mean `'*'`.
