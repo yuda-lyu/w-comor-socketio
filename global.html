@@ -143,12 +143,12 @@
     <dd class="tag-description"><ul class="dummy"><li><p>建立SocketIO使用者(Node.js與Browser)端物件</p>
 <p>給定opt於建立時讀取一次且不寫回。opt.token識別使用者、opt.url與opt.ioSettings決定連往何處，三者依序讀取，先於三者讀取者只有opt.debug(為true時另讀opt.funLog，並先就未宣告之鍵輸出警告): 給了而無效(含opt本身給了而非一般物件)時，建構所回傳之Promise以固定訊息之錯誤reject(不含傳入之值，不另加code)，此時不讀其餘之鍵、不建立任何連線、不起計時器、不呼叫任何回呼；其餘各鍵無效者取預設。呼叫伺服器端函數之Promise於下列情形reject(函數沒有正常完成者一律reject，不以resolve之內容表示失敗)，錯誤物件之code供程式判斷:
 'W_COMOR_INVALID_INPUT': 不送出。輸入無法傳輸，訊息為'can not serialize input': 無法序列化(如BigInt、循環參照)，或序列化後消失(函數、Symbol、toJSON回傳undefined者；undefined與未給者以null送出，不在此列)；或socket.io送出時拋錯；
-'W_COMOR_DISCONNECTED': 已送出而等待回覆時連線中斷；或連線已永久終止(重連已放棄即ioSettings.reconnectionAttempts用盡、ioSettings.reconnection為false之中斷、伺服器端主動中斷連線、被伺服器端拒絕而socket.io-client不再重連)，此時尚未送出之呼叫與其後發出之呼叫亦同。是否自動重連以建立時之ioSettings.reconnection為準，其後改寫沒有作用；
+'W_COMOR_DISCONNECTED': 已送出而等待回覆時連線中斷；或連線已永久終止(重連已放棄即ioSettings.reconnectionAttempts用盡、ioSettings.reconnection為false而連不上或中斷、伺服器端主動中斷連線、被伺服器端拒絕而socket.io-client不再重連)，此時尚未送出之呼叫與其後發出之呼叫亦同，尚未取得函數名稱清單者建構所回傳之Promise亦以此code失敗(訊息為固定詞彙，不含網址與token；opt.close與opt.error照常通知)，須另行建立才能再連線。是否自動重連以建立時之ioSettings.reconnection為準，其後改寫沒有作用；
 'W_COMOR_CLOSED': 等待回覆時呼叫close、輸入序列化途中(其toJSON或存取器)呼叫close，或close之後才呼叫；
 'W_COMOR_REMOTE_ERROR': 伺服器端回覆失敗，含伺服器端函數reject或拋錯、token驗證不通過('can not authenticate token')、找不到函數或該token不可用('can not find function')、取得該token可用之函數失敗('can not filter functions')、結果無法傳輸('can not serialize output')、回覆既無output亦無reject('invalid reply')，錯誤訊息為伺服器端回傳之err之文字，無文字時為'unknown error'；伺服器端函數之錯誤名稱與code有給者分別為remoteName與remoteCode。
 伺服器端函數自己resolve含err之資料者仍為resolve。連線中斷而仍會自動重連期間才發出之呼叫，由socket.io緩衝至重連後送出，心跳已逾期而尚未通知中斷時所發出者(如電腦休眠後喚醒)亦同。</p>
 <p>回呼(opt.open、opt.close、opt.error、opt.reconn)拋錯時，該錯誤於下一輪事件迴圈原樣拋出(Node.js預設仍結束行程)，不影響本套件之重連、取得函數名稱清單與各呼叫之結果。</p>
-<p>每次連線(首次與每次自動重連)後向伺服器端取得函數名稱清單。名稱以路徑解讀(a.b與a[&quot;b&quot;]為同一處，只提供其一；各層皆為一般物件)，結果與清單之次序無關，一名稱可為另一名稱之前段(如user與user.group)而兩者皆可呼叫。下列者略過，其餘函數照常可用: 清單內非字串或空字串之元素、與函數本身之屬性同名之下層名稱(如有user時之user.name)、任一段為constructor、prototype或__proto__者(整個略過，不留下空的上層)、名稱為then者(操作物件由Promise交出，含名為then之函數者會被當成Promise；then.x與a.then可用)。取得清單失敗(驗證不通過、取得可用函數失敗、回覆非清單)時，opt.error每條連線恰收到一次code為'W_COMOR_REMOTE_ERROR'之錯誤，連線不中斷、不自行重試，回傳之Promise不落定，其後某次重連而取得者才resolve；此失敗只經opt.error通知，未給opt.error者看不出原因。</p></li></ul></dd>
+<p>每次連線(首次與每次自動重連)後向伺服器端取得函數名稱清單。名稱以路徑解讀(a.b與a[&quot;b&quot;]為同一處，只提供其一；各層皆為一般物件)，結果與清單之次序無關，一名稱可為另一名稱之前段(如user與user.group)而兩者皆可呼叫。下列者略過，其餘函數照常可用: 清單內非字串或空字串之元素、與函數本身之屬性同名之下層名稱(如有user時之user.name)、任一段為constructor、prototype或__proto__者(整個略過，不留下空的上層)、名稱為then者(操作物件由Promise交出，含名為then之函數者會被當成Promise；then.x與a.then可用)。取得清單失敗(驗證不通過、取得可用函數失敗、回覆非清單)時，opt.error每條連線恰收到一次code為'W_COMOR_REMOTE_ERROR'之錯誤，連線不中斷、不自行重試，回傳之Promise不落定，其後某次重連而取得者才resolve，其後連線永久終止者reject(見上)；失敗之原因只經opt.error通知，沒有可用之opt.error(未給或非函數)者，opt.debug為true時輸出一次固定訊息之警告(每個行程一次，不含原因)，未給opt.error又未開opt.debug者看不出原因；尚未取得過清單時之連線失敗亦依此警告，已取得後之重連失敗只通知opt.error。</p></li></ul></dd>
     
 
     
@@ -391,7 +391,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入SocketIO初始化設定物件，未給(undefined、null)取預設{}，給了須為一般物件，否則回傳之Promise以Error('invalid opt.ioSettings: must be a plain object')reject，不改用預設之端點；其內之鍵由socket.io-client解讀，本套件只處理path與retries。path: 未給(undefined、null、空字串)取socket.io之預設，給了須為以/起首之字串(底層直接接於主機與埠之後，不以/起首者會變成另一個主機或無效之網址)；不符者與建立連線物件時即拋錯者，回傳之Promise以Error('invalid opt.url or opt.ioSettings: can not create a connection')reject。retries: 不支援(與本套件之回覆方式不相容)，一律以0建立，給了0以外之值者於opt.debug為true時警告一次；ackTimeout因此沒有作用。若伺服器有反向代理，得設定{ path: '反向代理子路徑' }，例如'/HLW/SSO/'</p></td>
+            <td class="description last"><p>輸入SocketIO初始化設定物件，未給(undefined、null)取預設{}，給了須為一般物件，否則回傳之Promise以Error('invalid opt.ioSettings: must be a plain object')reject，不改用預設之端點；其內之鍵由socket.io-client解讀，本套件只處理path、retries與autoConnect。path: 未給(undefined、null、空字串)取socket.io之預設，給了須為以/起首之字串(底層直接接於主機與埠之後，不以/起首者會變成另一個主機或無效之網址)；不符者與建立連線物件時即拋錯者，回傳之Promise以Error('invalid opt.url or opt.ioSettings: can not create a connection')reject。retries: 不支援(與本套件之回覆方式不相容)，一律以0建立，給了0以外之值者於opt.debug為true時警告一次；ackTimeout因此沒有作用。autoConnect: 不支援延後連線，一律以true建立，給了其他值者於opt.debug為true時警告一次(undefined、null視為未給)，要延後連線者請延後建立本物件。若伺服器有反向代理，得設定{ path: '反向代理子路徑' }，例如'/HLW/SSO/'</p></td>
         </tr>
 
     
@@ -583,7 +583,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入是否於opt出現非預期輸入(含未宣告之鍵)時輸出警告，debug、funLog兩鍵本身無效者除外(取預設而不警告)，須恰為true才生效，預設false</p></td>
+            <td class="description last"><p>輸入是否輸出警告: opt出現非預期輸入(含未宣告之鍵；debug、funLog兩鍵本身無效者除外，取預設而不警告)，與沒有可用之opt.error而取得函數名稱清單失敗(含尚未取得時之連線失敗)，須恰為true才生效，預設false</p></td>
         </tr>
 
     
@@ -654,7 +654,7 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果，每次呼叫皆須接住reject；opt、opt.token、opt.url、opt.ioSettings無效時以Error reject(見上)。此Promise另帶close函數(async)，呼叫後停止自動重連、使等待回覆之呼叫以'W_COMOR_CLOSED'失敗並結束連線，重複呼叫(含關閉途中呼叫者)回傳同一個Promise，close後不再觸發open/close/error/reconn回調，尚在緩衝而未送出之呼叫亦捨棄，尚未取得函數名稱清單者回傳之Promise不落定；.then()所回傳之新Promise不帶close，請先保留此Promise之參考再接.then</p>
+    <p>回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果，每次呼叫皆須接住reject；opt、opt.token、opt.url、opt.ioSettings無效時，與連線已永久終止而尚未取得函數名稱清單時，以Error reject(見上)，故此Promise亦須接住reject。此Promise另帶close函數(async)，呼叫後停止自動重連、使等待回覆之呼叫以'W_COMOR_CLOSED'失敗並結束連線，重複呼叫(含關閉途中呼叫者)回傳同一個Promise，close後不再觸發open/close/error/reconn回調，尚在緩衝而未送出之呼叫亦捨棄，尚未取得函數名稱清單者回傳之Promise不落定；.then()所回傳之新Promise不帶close，請先保留此Promise之參考再接.then</p>
 </div>
 
 
@@ -1424,7 +1424,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 26 2026 16:01:54 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 18:52:41 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
