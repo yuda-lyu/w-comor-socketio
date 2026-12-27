@@ -129,3 +129,13 @@
 - **每條連線先掛妥全部監聽,才通知 `onClientChange`**:使用端可於該通知內關閉服務.
 - **socket.io 掛於 http 伺服器之監聽有 `request`、`upgrade`、`close`、`listening` 四種**:後三者以掛上前後之差集移除;`request` 取代原有者並轉呼叫之,不可移除.測試以重建前後之監聽數相同斷言.
 - **由同一個埠提供網頁者**:`@hapi/inert` 與靜態路由由使用方自行註冊於 hapi 伺服器,再以 `opt.serverHapi` 給予;寫法見 `srv.mjs`.
+
+## E17 連線永久終止時建構之 Promise 之落定(2026-12-26)
+
+- **永久終止之情形須以實測列舉,不以既有出口之呼叫處為全集**:`reconnection` 為 `false` 而首次連不上者,socket.io-client 只觸發 `connect_error` 而不觸發 `disconnect`,其時 `active` 仍為 `true`,原未經 `giveUp`.
+- **名單與中斷可於同一批封包先後送達**:取得名單後之處置為微任務,中斷之處置可能先執行;reject 延後一個微任務並於其時再判是否已關閉,名單已送達者即照常 resolve.
+- **由永不落定改為 reject 後,既有測試凡未接住建構之 Promise 者皆成為未處理之 rejection**:以 `await settle(…)` 接住並斷言其 `code`,不以 `.catch(() => {})` 略過.
+- **`getOptReader` 之 `rd.warn` 於每個行程內同一鍵與同一說明只輸出一次**:同檔多案須於各案前以 `getOptReader.resetWarned()` 重設,否則其後各案一律 0 則.
+- **socket.io-client 以主機快取 Manager,`autoConnect` 以先建立者為準**:應用端先以 `autoConnect: false` 連往同一主機之其他命名空間者,其後本套件以 `true` 建立之 Socket 仍不連線.只固定自己之設定不足,須於建立後看 `active`;`ioc.connect()` 會開啟共用之 Manager,但不使應用端之 Socket 連線.
+- **驗「建立時已開始連線」須於關閉前讀 `active`**:關閉後恆為 `false`.
+- **只提示名單失敗而不提示連線失敗者,漏掉最常見之原因**:伺服器未啟動或網址寫錯時只有 `connect_error`,從未走到取名單.

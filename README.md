@@ -313,6 +313,7 @@ await srv.close()
 - 使用端之`opt.url`須為`協定://主機:埠`之形式,其後只可接`/`、查詢參數與`#`,不可接其他路徑(socket.io把路徑當成命名空間,永遠連不上;反向代理之子路徑請用`opt.ioSettings.path`):協定為`http`、`https`、`ws`或`wss`;主機只含英數、`-`、`_`、`.`,或為方括號內之IPv6位址(如`http://[::1]:8080`);其內之使用者名稱與密碼不使用,身分請用`opt.token`,兩者內之`/`、`\`、`?`、`#`須以百分比編碼(未編碼者即為主機段之結束);頭尾空白會先去除,其餘任何一處不可含空白或控制字元。於瀏覽器另可用相對網址:`/`、`/?a=1`或`//主機:埠`,未寫者取自頁面
 - 使用端之`opt.ioSettings.path`須為以`/`起首之字串,如`/my-path/`,未給、`null`與空字串取預設;伺服端以`opt.pathPolling`給同一路徑(由反向代理改寫路徑者除外)
 - 不支援`opt.ioSettings.retries`(socket.io-client之重送):一律以0建立,給了0以外之值者於`opt.debug: true`時警告一次;`ackTimeout`因此沒有作用。須重試者請由程式自行再次呼叫
+- 不支援延後連線(`opt.ioSettings.autoConnect`):一律以`true`建立,給了其他值者於`opt.debug: true`時警告一次;要延後連線者請延後建立`WComorSocketioClient`
 - 輸入與函數之結果以JSON傳輸:`undefined`(含未給輸入者)以`null`傳輸;函數、類別、`Symbol`與`toJSON`回傳`undefined`者無法傳輸,`BigInt`與循環參照亦同.輸入無法傳輸者不送出,該次呼叫以`W_COMOR_INVALID_INPUT`失敗;結果無法傳輸者以`W_COMOR_REMOTE_ERROR`失敗,訊息為`can not serialize output`
 - 使用端之回呼(`opt.open`、`opt.close`、`opt.error`、`opt.reconn`)拋錯時,該錯誤照樣拋出(Node.js預設使行程結束),但不影響自動重連與各呼叫之結果
 - 伺服端只收文字訊息,收到二進位者中斷該連線;使用端之輸入皆以JSON文字送出
@@ -323,8 +324,22 @@ await srv.close()
 - `getFuncs`為保留名稱(使用端以此取得函數名單):`opt.funcs`內有此名稱之函數時不列入名單,啟動時提示一次,其餘函數照常
 - 自寫伺服端者:回覆須帶與請求相同之`_id`,正常完成者帶`output`,沒有完成者另帶`reject: true`,兩者皆無者該次呼叫以`invalid reply`失敗;對函數名稱`getFuncs`之回覆,其`output`須為`{ sys: 'sys', funcs: 名稱陣列 }`,其他形狀視為取得名單失敗
 - `opt.debug: true`時,給了而無效因而改用預設之選項各警告一次;`debug`、`funLog`、`logDetail`三者本身無效者除外
-- 取得函數名單失敗(如驗證不通過)只經`opt.error`通知,建構之Promise不落定;未給`opt.error`者看不出原因
+- 取得函數名單失敗(如驗證不通過)而連線仍在或仍會重連者,建構之Promise不落定,待其後某次重連取得名單才完成;失敗之原因只經`opt.error`通知.沒有可用之`opt.error`(未給或非函數)者,於`opt.debug: true`時警告一次(每個行程一次,不含原因);未給`opt.error`又未開`opt.debug`者看不出原因.連線失敗之原因同樣只經`opt.error`通知:尚未取得函數名單者依前述警告,已取得者之重連失敗不警告
+- 使用端之連線已永久終止(重連次數用盡、`opt.ioSettings.reconnection`為`false`而連不上或中斷、伺服端主動中斷、被伺服端拒絕而不再重連)而尚未取得函數名單者,建構之Promise以`err.code`為`W_COMOR_DISCONNECTED`失敗;須重連者請另行建立
 - 部署:每則訊息才驗證token,連線本身不驗證,亦不限制連線數,請於伺服端之前(反向代理、防火牆)限制
+
+## Breaking changes (after 1.0.107)
+
+| Item | Before | Now | What to do |
+| --- | --- | --- | --- |
+| The Promise returned by `WComorSocketioClient`, when the connection is permanently gone before the function list was received: `ioSettings.reconnectionAttempts` is used up, `ioSettings.reconnection` is `false` and the connection fails or is lost, the server closes the connection on purpose, or the server refuses the connection and socket.io does not reconnect | It stayed pending forever | It rejects with an `Error` whose `code` is `W_COMOR_DISCONNECTED`. The message is a fixed text without the url and the token. `opt.close` and `opt.error` are called as before. Nothing changes when the function list was already received, or after `close()`. When only the function list is refused, and the connection is kept or will reconnect, the Promise still stays pending | Handle the rejection (`await` in `try/catch`, or `.catch`): an unhandled one ends a Node.js process by default. To connect again, create a new client |
+| `opt.ioSettings.autoConnect` (client) | Passed to socket.io-client. With `false` the client never connected, because this package has no way to start the connection later: no callback was called and the Promise stayed pending | Not supported: always `true`, with one warning when `opt.debug` is `true` and another value is given | Leave it out. To connect later, create the client later |
+
+### New
+* A warning when the function list can not be obtained, also because the connection fails before the list was received, and there is no usable `opt.error` (client): with `opt.debug: true` one fixed line is printed (`opt.funLog` or `console.warn`), once for each process. It does not contain the reason; give `opt.error` to get it. Without `opt.error` and without `opt.debug` nothing shows the reason, as before.
+
+### Fixes
+* The client connects also when the application itself first made a socket.io-client connection to the same host with `autoConnect: false`. socket.io-client shares one manager for a host, so the client of this package never connected.
 
 ## Breaking changes (after 1.0.106)
 

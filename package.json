@@ -1,17 +1,17 @@
 {
   "name": "w-comor-socketio",
-  "version": "1.0.107",
+  "version": "1.0.108",
   "description": "以socket.io溝通前後端並映射函數之RPC套件",
   "main": "dist/w-comor-socketio-server.umd.js",
   "dependencies": {
     "@hapi/hapi": "^21.4.14",
     "socket.io": "^4.8.4",
     "socket.io-client": "^4.8.4",
-    "wsemi": "^1.9.127"
+    "wsemi": "^1.9.128"
   },
   "devDependencies": {
     "@hapi/inert": "^7.1.3",
-    "w-package-tools": "^1.1.42"
+    "w-package-tools": "^1.1.43"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

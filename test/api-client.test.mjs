@@ -1,7 +1,7 @@
 //使用者端(WComorSocketioClient)之opt讀取、呼叫失敗、斷線與重連、函數名稱綁定之測試: 以真實socket.io連線(夾具伺服器或本套件伺服器), 只連127.0.0.1
 //規則帳本: sgud/rule/rulebook.md; 需求代號C1~C10、RN1見該檔; 連線目標之拒絕、取得名單失敗之通知、遠端錯誤之訊息見api-client-guard.test.mjs, 關閉見api-close.test.mjs
 import assert from 'assert'
-import { io as ioClient, Socket as IoSocket } from 'socket.io-client'
+import { io as ioClient, Manager, Socket as IoSocket } from 'socket.io-client'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorSocketioClient from '../src/WComorSocketioClient.mjs'
 import WComorSocketioServer from '../src/WComorSocketioServer.mjs'
@@ -941,8 +941,8 @@ describe('api-client', function() {
             let spy = spyClientInternals()
             try {
                 let c = counters()
-                new WComorSocketioClient(Object.assign({ url: `http://127.0.0.1:${port}`, ioSettings: { reconnection: false } }, c.opt))
-                await waitUntil(() => c.errors.length >= 1, 'opt.error called on connection failure')
+                let s = await settle(new WComorSocketioClient(Object.assign({ url: `http://127.0.0.1:${port}`, ioSettings: { reconnection: false } }, c.opt)))
+                assert.deepStrictEqual([s.state, s.e.code], ['rejected', 'W_COMOR_DISCONNECTED'], '不自動重連者連線已永久終止(R27)')
                 await yieldLoop()
                 assert.strictEqual(c.errors.length, 1, 'reconnection為false時只有一次連線嘗試')
                 assert.ok(c.errors[0] instanceof Error, 'opt.error須收到socket.io傳來之Error')
@@ -994,8 +994,8 @@ describe('api-client', function() {
             let spy = spyClientInternals()
             try {
                 let c = counters()
-                new WComorSocketioClient(Object.assign({ url: fx.url, ioSettings: { reconnection: false } }, c.opt))
-                await waitUntil(() => c.errors.length >= 1, 'opt.error called on refused connection')
+                let s = await settle(new WComorSocketioClient(Object.assign({ url: fx.url, ioSettings: { reconnection: false } }, c.opt)))
+                assert.deepStrictEqual([s.state, s.e.code], ['rejected', 'W_COMOR_DISCONNECTED'], '不自動重連者連線已永久終止(R27)')
                 await yieldLoop()
                 assert.strictEqual(c.errors.length, 1)
                 assert.strictEqual(c.errors[0].message, 'denied by fixture')
@@ -1009,21 +1009,14 @@ describe('api-client', function() {
             await assertNoUnhandled()
         })
 
-        it('R9: 未給或非函數之opt.error時連線失敗不拋錯、不成為未處理rejection', async function() {
+        it('R9: 未給或非函數之opt.error時連線失敗不拋錯, 建構之Promise仍以同一code失敗, 接住後沒有其他未處理rejection', async function() {
             let port = await findFreePort(BASE)
             let spy = spyClientInternals()
             try {
                 let given = [undefined, null, 5, 'x']
-                for (let v of given) {
-                    new WComorSocketioClient({ url: `http://127.0.0.1:${port}`, ioSettings: { reconnection: false }, error: v })
-                }
-                let socks = Array.from(spy.sockets)
-                assert.strictEqual(socks.length, given.length)
-                await Promise.all(socks.map(function(s) {
-                    return new Promise(function(resolve) {
-                        s.once('connect_error', resolve)
-                    })
-                }))
+                let rs = await Promise.all(given.map((v) => settle(new WComorSocketioClient({ url: `http://127.0.0.1:${port}`, ioSettings: { reconnection: false }, error: v }))))
+                assert.strictEqual(spy.sockets.size, given.length)
+                assert.deepStrictEqual(rs.map((s) => [s.state, s.e?.code]), given.map(() => ['rejected', 'W_COMOR_DISCONNECTED']))
                 await yieldLoop()
             }
             finally {
@@ -1147,10 +1140,17 @@ describe('api-client', function() {
     describe('C9 opt之預設值與無效值之debug警告(輸入參數之檢測機制)', function() {
 
         let TAG = 'w-comor-socketio WComorSocketioClient'
-        let NO_CONNECT = { autoConnect: false } //不連線(只驗opt之讀取)
+        let open0 = Manager.prototype.open
 
         beforeEach(function() {
             getOptReader.resetWarned() //警告每行程每鍵只一次, 測試前重設
+            Manager.prototype.open = function() { //不連線(只驗opt之讀取)
+                return this
+            }
+        })
+
+        afterEach(function() {
+            Manager.prototype.open = open0
         })
 
         after(function() {
@@ -1160,7 +1160,7 @@ describe('api-client', function() {
         it('C9: 未給url與token時預設為http://localhost:8080與*(不連線, 取自socket.io-client之Manager)', function() {
             let spy = spyClientInternals()
             try {
-                new WComorSocketioClient({ ioSettings: NO_CONNECT })
+                new WComorSocketioClient({})
                 let socks = Array.from(spy.sockets)
                 assert.strictEqual(socks.length, 1)
                 assert.strictEqual(socks[0].io.uri, 'http://localhost:8080')
@@ -1185,7 +1185,6 @@ describe('api-client', function() {
                     let logs = []
                     let opt = {
                         url: fx.url,
-                        ioSettings: NO_CONNECT,
                         debug: true,
                         funLog: function(msg, info) {
                             logs.push({ msg, info })
@@ -1211,7 +1210,6 @@ describe('api-client', function() {
             let spy = spyClientInternals()
             try {
                 let s = await settle(new WComorSocketioClient({
-                    ioSettings: NO_CONNECT,
                     token: 987654321,
                     debug: true,
                     funLog: (msg) => logs.push(msg),
@@ -1235,7 +1233,7 @@ describe('api-client', function() {
                 new WComorSocketioClient({
                     url: 'http://127.0.0.1:1',
                     token: 'tk',
-                    ioSettings: NO_CONNECT,
+                    ioSettings: {},
                     open: f,
                     close: f,
                     error: f,
@@ -1262,9 +1260,9 @@ describe('api-client', function() {
             }
             let spy = spyClientInternals()
             try {
-                new WComorSocketioClient({ ioSettings: NO_CONNECT, close: 'x', open: 5, funLog })
-                new WComorSocketioClient({ ioSettings: NO_CONNECT, close: 'x', open: 5, funLog, debug: 'true' })
-                new WComorSocketioClient({ ioSettings: NO_CONNECT, close: 'x', open: 5, funLog, debug: false })
+                new WComorSocketioClient({ close: 'x', open: 5, funLog })
+                new WComorSocketioClient({ close: 'x', open: 5, funLog, debug: 'true' })
+                new WComorSocketioClient({ close: 'x', open: 5, funLog, debug: false })
                 assert.deepStrictEqual(logs, [])
             }
             finally {

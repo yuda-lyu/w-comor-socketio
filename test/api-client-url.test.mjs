@@ -4,7 +4,7 @@ import assert from 'assert/strict'
 import net from 'net'
 import Hapi from '@hapi/hapi'
 import WComorSocketioServer from '../src/WComorSocketioServer.mjs'
-import { waitUntil, yieldLoop, stopHapi, spyClientInternals } from './tools/comorSocketioTools.mjs'
+import { yieldLoop, stopHapi, spyClientInternals } from './tools/comorSocketioTools.mjs'
 import { tt, defer, fixture, client, assertRefused } from './tools/caseHelper.mjs'
 import { runChild } from './tools/runChild.mjs'
 import { useNetGuard } from './tools/netGuard.mjs'
@@ -53,16 +53,18 @@ async function targets(url, connects, transports = ['polling', 'websocket']) {
     for (let transport of transports) {
         connects.length = 0
         let spy = spyClientInternals()
-        let done = 0
+        let ends = []
         let { pm, c } = client(url, { ioSettings: { reconnection: false, transports: [transport] } })
         spy.restore()
-        pm.catch(() => done++)
-        for (let i = 0; done + c.errors.length === 0 && i < 10000; i++) { //連線被攔下者經opt.error通知; 全程不經計時器與網路, 故只讓出事件迴圈
+        pm.catch((e) => ends.push(e))
+        for (let i = 0; ends.length === 0 && i < 10000; i++) { //連線被攔下者經opt.error通知後reject(不自動重連而連不上); 全程不經計時器與網路, 故只讓出事件迴圈
             await yieldLoop()
         }
-        assert.equal(done + c.errors.length, 1, url)
+        assert.equal(ends.length, 1, url)
+        let refused = ends[0].message === ERR
+        assert.deepEqual([ends[0].code, c.errors.length], refused ? [undefined, 0] : ['W_COMOR_DISCONNECTED', 1], url)
         await pm.close()
-        if (done > 0) {
+        if (refused) {
             return null
         }
         let sock = Array.from(spy.sockets)[0]
@@ -141,8 +143,8 @@ describe('api-client-url', function() {
                     for (let path of ['/HLW/SSO/', '/x', '/', '//other/x', '', undefined]) {
                         connects.length = 0
                         let { pm, c } = client('http://srv:1', { ioSettings: { reconnection: false, transports: [transport], path } })
-                        await waitUntil(() => c.errors.length === 1, `blocked ${path}`)
-                        assert.deepEqual(connects, [['srv', 1]], String(path))
+                        await assert.rejects(pm, { code: 'W_COMOR_DISCONNECTED' }, String(path))
+                        assert.deepEqual([c.errors.length, connects], [1, [['srv', 1]]], String(path))
                         await pm.close()
                     }
                     connects.length = 0

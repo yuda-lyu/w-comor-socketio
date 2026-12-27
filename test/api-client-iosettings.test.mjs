@@ -1,9 +1,10 @@
-//使用者端opt.ioSettings中由本套件處理之鍵path與retries: 以真實socket.io連線, 只連127.0.0.1
+//使用者端opt.ioSettings中由本套件處理之鍵path、retries與autoConnect: 以真實socket.io連線, 只連127.0.0.1
 //規則帳本: sgud/rule/rulebook.md
 import assert from 'assert/strict'
+import SocketIOClient from 'socket.io-client'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import { mkSink, settle, wait } from './tools/comorSocketioTools.mjs'
-import { tt, lib, client, noNet } from './tools/caseHelper.mjs'
+import { tt, defer, lib, client, noNet } from './tools/caseHelper.mjs'
 import { useNetGuard } from './tools/netGuard.mjs'
 
 
@@ -12,15 +13,17 @@ useNetGuard()
 
 let ERR = 'invalid opt.url or opt.ioSettings: can not create a connection'
 let RETRIES = '[w-comor-socketio WComorSocketioClient] invalid opt.ioSettings.retries: must be 0 (retries is not supported), using default 0'
+let AUTO = '[w-comor-socketio WComorSocketioClient] invalid opt.ioSettings.autoConnect: must be true (a delayed connection is not supported), using default true'
 
 
-//made, 以ioSettings建立使用者端而不發起連線, 回傳{ sock, sent, err }: sock為socket.io-client之Socket(未建立者為undefined), err為建構之Promise之拒絕訊息(未拒絕者為null)
+//made, 以ioSettings建立使用者端而不發起連線, 回傳{ sock, active, err }: sock為socket.io-client之Socket(未建立者為undefined), active為關閉前是否已開始連線, err為建構之Promise之拒絕訊息(未拒絕者為null)
 async function made(ioSettings, opt = {}) {
     let r = null
     await noNet(async function(spy) {
         let { pm } = client('http://127.0.0.1:1', { ioSettings, ...opt })
         let s = await settle(pm, 20)
-        r = { sock: Array.from(spy.sockets)[0], err: s.state === 'rejected' ? s.e.message : null }
+        let sock = Array.from(spy.sockets)[0]
+        r = { sock, active: sock?.active, err: s.state === 'rejected' ? s.e.message : null }
         await pm.close()
     })
     return r
@@ -94,6 +97,52 @@ describe('api-client-iosettings', function() {
                 assert.deepEqual(got, ['a', 'b'])
             })
         }
+
+    })
+
+
+    describe('autoConnect', function() {
+
+        tt('一律以true建立; 給了非true者於debug為true時提示恰一次, 未開debug者不提示; 不改寫呼叫端之物件', async function() {
+            for (let [autoConnect, warned] of [[false, true], [0, true], ['', true], [NaN, true], ['true', true], [1, true], [{}, true], [true, false], [undefined, false], [null, false]]) {
+                for (let debug of [undefined, true]) {
+                    getOptReader.resetWarned()
+                    let sink = mkSink()
+                    let ioSettings = { autoConnect, reconnection: false }
+                    let { sock, active, err } = await made(ioSettings, { debug, funLog: sink.fn })
+                    assert.equal(err, null)
+                    assert.deepEqual([sock.io.opts.autoConnect, active], [true, true], String(autoConnect))
+                    assert.deepEqual(sink.msgs, warned && debug ? [AUTO] : [], String(autoConnect))
+                    assert.deepEqual(ioSettings, { autoConnect, reconnection: false })
+                }
+            }
+        })
+
+        for (let t of ['websocket', 'polling']) {
+            tt(`${t}: 給了false者照常連線、取得名單並可呼叫`, async function() {
+                let l = await lib({ funcs: { f: (v) => v } })
+                let { pm, c } = client(l.url, { ioSettings: { reconnection: false, transports: [t], autoConnect: false } })
+                let s = await settle(pm, 5000)
+                assert.equal(s.state, 'resolved')
+                assert.deepEqual([await s.v.f('a'), c.open], ['a', 1])
+            })
+        }
+
+        tt('給了false而連不上者照常通知並落定', async function() {
+            let { pm, c } = client('http://127.0.0.1:1', { ioSettings: { reconnection: false, autoConnect: false } })
+            assert.equal((await settle(pm, 5000)).e?.code, 'W_COMOR_DISCONNECTED')
+            assert.equal(c.errors.length, 1)
+        })
+
+        tt('應用端先以autoConnect為false連往同主機之其他命名空間(共用同一個Manager)者, 照常連線, 不使該命名空間連線', async function() {
+            let l = await lib({ funcs: { f: (v) => v } })
+            let other = SocketIOClient(`${l.url}/other`, { autoConnect: false })
+            defer(() => other.disconnect())
+            let { pm, c } = client(l.url, { ioSettings: {} })
+            let s = await settle(pm, 5000)
+            assert.equal(s.state, 'resolved')
+            assert.deepEqual([await s.v.f('a'), c.open, other.active], ['a', 1, false])
+        })
 
     })
 

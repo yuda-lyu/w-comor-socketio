@@ -854,8 +854,9 @@ describe('api-server-guard', function() {
 
         tt('刻意走到預設網址與監聽全部介面者被擋下, 證明守門有效', async function() {
             let { pm, c } = client(undefined)
+            let end = settle(pm)
             await waitUntil(() => c.errors.length === 1, 'blocked')
-            assert.equal((await settle(pm, 20)).state, 'pending')
+            assert.equal((await end).e?.code, 'W_COMOR_DISCONNECTED') //夾具不自動重連, 首次連不上即為連線永久終止(R27)
             let err = await rejectOf(() => new WComorSocketioServer({ port: 0, authenticate: () => true }))
             assert.equal(err.code, 'ENETGUARD')
             let got = takeBlocked()
