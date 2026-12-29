@@ -218,6 +218,11 @@
 - 盤點:`git grep -n "notifyNoFuncs(\|notifyError(\|gotFuncs\|fError === null" src/WComorSocketioClient.mjs`(`notifyNoFuncs(` 為宣告 1、呼叫 2:名單失敗之 `.catch`、`notifyError` 內;`notifyError(` 為宣告 1、呼叫 1:`connect_error`;`gotFuncs` 3 處:宣告、取得名單處設定、`notifyError` 內判定;`fError === null` 1 處)
 - 判準:已套.測試:nofuncs〈R28〉(`debug` 為真、假、未給 × `opt.error` 有效、未給、無效 × 失敗一次、多次;連線失敗之各種原因;名單已取得後之重連失敗、只有中斷者不提示).
 
+### R29 下層傳輸套件之最低版本
+- 規則:`engine.io`、`ws` 雖不由 `src` 匯入,仍列為本套件之 `dependencies`,下限為 `engine.io` 6.6.13、`ws` 8.23.4:使用端更新本套件時一併取得此版以上,不受其鎖定檔內之舊版影響.升級請求中途斷線時,服務照常.不得以「沒有匯入」為由移除;socket.io 升版而其所需之版本已高於此下限者,下限隨之提高.
+- 盤點:`npm ls engine.io ws`(各只有一個版本,且不低於下限);`git grep -n "engine.io\|\"ws\"" package.json`(2 處)
+- 判準:已套.測試:upgrade-abort〈R29〉(以子行程起伺服器,非服務路徑與服務路徑之升級請求各中途斷線,其後之一般請求照常得到回應;另驗 `package.json` 之下限).
+
 ### 已知限制
 
 - 連線本身不驗證,只於每則訊息驗證:未驗證之連線可一直連著,每則訊息至多收下 `opt.maxMessageBytes` 才驗證.連線時即驗證屬協定變更,另立一項.
@@ -269,10 +274,11 @@
 | `test/unit-util.test.mjs` | unit-util | `packField`、`packReply`、`genClose` | R7、R15、R17 |
 | `test/api-nofuncs.test.mjs` | nofuncs | 尚未取得名單而連線永久終止時建構之 Promise 之落定、名單失敗與連線失敗之提示 | R8、R21、R27、R28 |
 | `test/api-callback.test.mjs` | callback | 使用者端之回呼拋錯,與於回呼內關閉 | R24 |
+| `test/api-upgradeAbort.test.mjs` | upgrade-abort | 升級請求中途斷線時服務照常、下層傳輸套件之最低版本 | R29 |
 | `test/all.test.mjs` | — | 既有占位測試 | — |
 | `test/tools/comorSocketioTools.mjs` | 輔助 | 本機伺服器、`Hapi.server` 之記錄替身與失敗替身、占埠、收集器、原生 socket.io 使用者端、夾具伺服器、使用者端內部狀態攔截器 | — |
 | `test/tools/caseHelper.mjs` | 輔助 | 一案之收尾與未處理 rejection 之斷言(`tt`、`defer`)、兩端之建立、使用者端拒絕選項之斷言(`assertRefused`)、交握 | — |
-| `test/tools/runChild.mjs`、`bindHelper.mjs`、`browserChild.mjs`、`callbackChild.mjs` | 輔助 | 執行子行程並取其回報;可更換名單之夾具與內建物件之比對;以瀏覽器建置檔加替身回報實際開啟之網址;各回呼拋錯與關閉之情形及所浮現之例外 | — |
+| `test/tools/runChild.mjs`、`bindHelper.mjs`、`browserChild.mjs`、`callbackChild.mjs`、`upgradeAbortChild.mjs` | 輔助 | 執行子行程並取其回報;起伺服器並送出中途斷線之升級請求;可更換名單之夾具與內建物件之比對;以瀏覽器建置檔加替身回報實際開啟之網址;各回呼拋錯與關閉之情形及所浮現之例外 | — |
 | `test/tools/netGuard.mjs` | 輔助 | 擋下非本機之連線、對預設網址之連線與非本機之監聽 | — |
 | `test/tools/noPathHelper.mjs`、`closeHelper.mjs`、`nsFuncs.mjs` | 輔助 | 子行程內之伺服器與關閉;模組命名空間之函數 | — |
 

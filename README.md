@@ -340,6 +340,7 @@ await srv.close()
 
 ### Fixes
 * The client connects also when the application itself first made a socket.io-client connection to the same host with `autoConnect: false`. socket.io-client shares one manager for a host, so the client of this package never connected.
+* (1.0.111) The server keeps working when an upgrade request is dropped half way. `engine.io` (6.6.13 or later) and `ws` (8.23.4 or later) are now dependencies of this package, so updating it also updates them. After the update, check with `npm ls engine.io ws` that no older version is left, and restart the service.
 
 ## Breaking changes (after 1.0.106)
 
