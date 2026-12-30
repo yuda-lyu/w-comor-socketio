@@ -312,6 +312,7 @@ await srv.close()
 - `client.close()`掛在建構所回傳之Promise上,`.then()`所回傳之新Promise沒有此方法,故須保留原Promise
 - 使用端之`opt.url`須為`協定://主機:埠`之形式,其後只可接`/`、查詢參數與`#`,不可接其他路徑(socket.io把路徑當成命名空間,永遠連不上;反向代理之子路徑請用`opt.ioSettings.path`):協定為`http`、`https`、`ws`或`wss`;主機只含英數、`-`、`_`、`.`,或為方括號內之IPv6位址(如`http://[::1]:8080`);其內之使用者名稱與密碼不使用,身分請用`opt.token`,兩者內之`/`、`\`、`?`、`#`須以百分比編碼(未編碼者即為主機段之結束);頭尾空白會先去除,其餘任何一處不可含空白或控制字元。於瀏覽器另可用相對網址:`/`、`/?a=1`或`//主機:埠`,未寫者取自頁面
 - 使用端之`opt.ioSettings.path`須為以`/`起首之字串,如`/my-path/`,未給、`null`與空字串取預設;伺服端以`opt.pathPolling`給同一路徑(由反向代理改寫路徑者除外)
+- 使用端之`opt.ioSettings.extraHeaders`:於Node以輪詢連線時,伺服器若把請求轉址至另一來源,這些標頭會一併送去;憑證請以`opt.token`給,不放標頭
 - 不支援`opt.ioSettings.retries`(socket.io-client之重送):一律以0建立,給了0以外之值者於`opt.debug: true`時警告一次;`ackTimeout`因此沒有作用。須重試者請由程式自行再次呼叫
 - 不支援延後連線(`opt.ioSettings.autoConnect`):一律以`true`建立,給了其他值者於`opt.debug: true`時警告一次;要延後連線者請延後建立`WComorSocketioClient`
 - 輸入與函數之結果以JSON傳輸:`undefined`(含未給輸入者)以`null`傳輸;函數、類別、`Symbol`與`toJSON`回傳`undefined`者無法傳輸,`BigInt`與循環參照亦同.輸入無法傳輸者不送出,該次呼叫以`W_COMOR_INVALID_INPUT`失敗;結果無法傳輸者以`W_COMOR_REMOTE_ERROR`失敗,訊息為`can not serialize output`

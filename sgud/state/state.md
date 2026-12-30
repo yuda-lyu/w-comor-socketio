@@ -52,7 +52,7 @@
 ## 測試(`npm test`,mocha `--parallel`)
 
 - 檔案與內容見規則帳本 §4.埠:被測伺服器一律 port 0;夾具伺服器自 8651、8751、8851、8901、8951 起.
-- 全套(2026-12-29,Node.js v26.15.1,wsemi 1.9.129):805 passing、0 failing(其中 api-upgradeAbort 2 案為當日新增).2026-12-26 之各檔案數:all 1、api-callback 11、api-client 108、api-client-bind 20、api-client-guard 73、api-client-iosettings 11、api-client-url 20、api-close 31、api-close-reentry 20、api-nofuncs 103、api-server 257、api-server-guard 105、api-transfer 35、unit-util 8
+- 全套(2026-12-31,Node.js v26.15.1,wsemi 1.9.132):805 passing、0 failing.2026-12-26 之各檔案數:all 1、api-callback 11、api-client 108、api-client-bind 20、api-client-guard 73、api-client-iosettings 11、api-client-url 20、api-close 31、api-close-reentry 20、api-nofuncs 103、api-server 257、api-server-guard 105、api-transfer 35、unit-util 8
 - 變異驗證(2026-12-26,當日改動之行):220 項機械變異,轉紅 217、等價 3(同一個 try 內重拋之訊息、未使用之預設值、`slice` 之起點),逾時 0;逐項改回 22 項皆轉紅.連線永久終止之落定(R27)與名單失敗之提示(R28)、`ioSettings.autoConnect` 之固定(R23)另以逐項改回 24 項驗證,皆轉紅
 - 變異驗證(2026-12-25,較早之改動):未跑完.當時 `src/` 之改動行共 683 項機械變異:沿用前次判殺 176(該行文字、運算子、取代文與判殺之案皆未變;前次以單案逾時收場者不沿用)、本次跑 12 皆殺、存活 0、逾時 0,未跑 495(伺服器端 230、使用者端 265).網址之解析(R23)、名單之綁定(R21)與 `serverHapi` 之讀取(R5)另以 73 項自訂變異驗證,皆轉紅;回呼之呼叫(R24)、只收文字訊息(R25)、斷線後之處置與序列化途中關閉(R8)、`ioSettings.path`(R23)、不供應自帶檔案(R20)與啟動紀錄之網址(R17)另以 34 項自訂變異驗證,32 項轉紅,2 項等價(只拒宣告帶附件之文字者,與解析後才中斷者:單獨之二進位由 socket.io 自行中斷,事件之分派晚於中斷,結果相同);網址之路徑與相對網址(R23)、未加入命名空間之底層連線(R25)、共用連線時之關閉(R17)與無法建立連線物件之訊息(R13)另以 12 項自訂變異驗證,皆轉紅
 
