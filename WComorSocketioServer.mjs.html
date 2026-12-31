@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WComorSocketioClient">WComorSocketioClient</a></li><li><a href="global.html#WComorSocketioServer">WComorSocketioServer</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WComorSocketioClient">WComorSocketioClient</a></li><li><a href="global.html#WComorSocketioServer">WComorSocketioServer</a></li><li><a href="global.html#isUrlPath">isUrlPath</a></li></ul>
     
 </nav>
 
@@ -62,6 +62,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import genClose from './util/genClose.mjs'
+import isUrlPath from './util/isUrlPath.mjs'
 import packReply from './util/packReply.mjs'
 
 
@@ -89,14 +90,14 @@ let SocketIO = Server
  * @param {Object} [opt.serverHapi={}] 輸入hapi伺服器物件，須有start與ext函數，且其listener須有listen與listeners函數，給了而無效者(含讀取即拋錯者)拒絕invalid opt.serverHapi: must be a hapi server(假值視為未給)。給予時本服務於建構當下即將socket.io掛於其listener，並於該伺服器尚未啟動時代為呼叫server.start()(已啟動者不受影響)，故呼叫端若自行啟動，須先於建立本服務完成start，否則其start會因伺服器已在啟動而失敗；此時不使用port與host(仍檢查，無效即拒絕)，亦不加入route。使用外部hapi伺服器時，需開啟跨域功能，或是使用nginx反向代理轉入api請求
  * @param {Integer} [opt.port=8080] 輸入hapi與socket.io伺服器所在port，為hapi與socket.io共用，須為0~65535之整數(字串型整數亦可)，未給取8080，0為由系統配發(實際埠見回傳之port)，給了而無效者(如-1、70000、Infinity、'0x10'、1.5)拒絕而不取預設
  * @param {String} [opt.host] 輸入監聽位址(主機名稱或IP)，須為非空字串，未給(undefined與null)則監聽全部網路介面，只供本機使用者應給'127.0.0.1'，給了而無效者拒絕invalid opt.host: must be a non-empty string，不改為監聽全部介面
- * @param {String} [opt.pathPolling=undefined] 輸入socket.io所在之路徑字串，長輪詢與WebSocket皆於此路徑，須以/起首，例如'/my-path/'，使用者端以opt.ioSettings.path給同一路徑，未給(undefined、null)與空字串取預設'/socket.io'，其餘拒絕
+ * @param {String} [opt.pathPolling=undefined] 輸入socket.io所在之路徑字串，長輪詢與WebSocket皆於此路徑，須為以/起首而可直接用於網址之路徑(與以網址解析後之路徑逐字相同：不含?、#、\、空白、非ASCII字元與.、..之路徑段，要用其他文字者以百分比編碼書寫)，例如'/my-path/'，使用者端以opt.ioSettings.path給同一文字，未給(undefined、null)與空字串取預設'/socket.io'，其餘以invalid opt.pathPolling: must be a percent-encoded URL path starting with /拒絕
  * @param {Function} [opt.authenticate] 輸入使用者身份認證函數，供伺服器端驗證之用，函數會傳入使用者端連線之token參數，回傳布林值或Promise，結果恰為true才通過，其餘一律不通過，判定與時限見上。未給(undefined與null)則不驗證(全部通過)並於啟動時提示一次，給了而非函數者拒絕invalid opt.authenticate: must be a function(訊息固定、不含傳入之值，不改為不驗證)
  * @param {Function} [opt.filterFuncs] 輸入依token過濾可用函數名稱之函數，傳入(token, funcs)，funcs為全部函數名稱之複本，回傳陣列或Promise，結果為該token可用之函數名稱陣列，宜逐一列出允許者，使日後新增之函數維持不開放；每次呼叫皆依該呼叫之token計算，過濾結果只對該token有效，且呼叫函數時亦以該結果驗證；拋錯、reject、逾opt.checkTimeoutMs或結果非陣列時，該次呼叫以固定訊息'can not filter functions'失敗，函數不執行；未給(undefined與null)則全部函數皆可用，給了而非函數者拒絕invalid opt.filterFuncs: must be a function(訊息固定、不含傳入之值，不改為全部可用)
  * @param {Integer} [opt.checkTimeoutMs=10000] 輸入opt.authenticate與opt.filterFuncs每次執行之時限(毫秒，各別計時)，須為1~2147483647之整數(字串型整數亦可)，未給或給了而無效者取預設10000，逾時視為不通過
- * @param {Object} [opt.funcs={}] 輸入伺服器端供使用者端呼叫之函數物件，各key為函數名稱，對應value為函數本體(非函數者略過)，須為一般物件(含Object.create(null)與import * as之模組命名空間)，類別實例、陣列等非一般物件視為未給，無法讀取者(讀取opt.funcs或其成員即拋錯、已撤銷之Proxy)拒絕invalid opt.funcs: must be a readable object。名稱getFuncs為保留名稱(使用者端以此取得函數名稱清單)，不列入名單，有此函數者於啟動時提示一次，不受opt.debug影響，其餘函數照常。使用者端另略過之名稱見WComorSocketioClient。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，執行不設時限。函數只收到input，不知道呼叫者是誰；input內自報之身分不可當成授權依據；opt.filterFuncs限制的是能呼叫哪些函數，不是能動哪些資料。預設{}
+ * @param {Object} [opt.funcs={}] 輸入伺服器端供使用者端呼叫之函數物件，各key為函數名稱，對應value為函數本體(非函數者略過)，須為一般物件(含Object.create(null)與import * as之模組命名空間)，類別實例、陣列等非一般物件視為未給，無法讀取者(讀取opt.funcs或其成員即拋錯、已撤銷之Proxy)拒絕invalid opt.funcs: must be a readable object。名稱getFuncs為保留名稱(使用者端以此取得函數名稱清單)，不列入名單，有此函數者於啟動時提示一次，不受opt.debug影響，其餘函數照常。名單與各函數於建立時取一次，其後增加、刪除或改寫opt.funcs之成員者不影響本服務，函數內之this為所給之opt.funcs。使用者端另略過之名稱見WComorSocketioClient。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，執行不設時限。函數只收到input，不知道呼叫者是誰；input內自報之身分不可當成授權依據；opt.filterFuncs限制的是能呼叫哪些函數，不是能動哪些資料。預設{}
  * @param {Integer} [opt.maxMessageBytes=1000000] 輸入使用者端送來之單則訊息之位元組數上限，須為1~2147483647之整數(字串型整數亦可)，未給或給了而無效者取預設1000000而不取不限，超過時之處置見上
  * @param {Function} [opt.onClientChange] 輸入使用者端連線數變更時之回呼函數，傳入(clients, opt)，clients為各連線識別碼陣列之複本，opt為呼叫端所給之原物件(port給0者其值仍為0，實際埠取自回傳之port)，其拋錯或回傳被拒絕之Promise時不影響連線與請求，改交funLog回報(reason為'onClientChange')
- * @param {Boolean} [opt.debug=false] 輸入是否於opt出現非預期輸入(含未宣告之鍵)時輸出警告，debug、funLog、logDetail三鍵本身無效者除外(取預設而不警告)，須恰為true才生效，預設false
+ * @param {Boolean} [opt.debug=false] 輸入是否於opt出現非預期輸入(含未宣告之鍵)時輸出警告，debug、funLog、logDetail三鍵本身無效者除外(取預設而不警告)，每個行程對同一選項各一次，須恰為true才生效，預設false
  * @param {Function} [opt.funLog] 輸入警告、提示與執行期失敗之輸出函數，其拋錯與回傳之rejection皆忽略，未給或非函數則用console.warn。引數有兩種形狀: 執行期失敗為(msg, { fn, reason, errType, errCode }, err)，啟動時之提示為(msg, { fn, reason })且reason為'noAuthenticate'(未設驗證)或'reservedName'(opt.funcs含保留名稱getFuncs)；opt無效之警告為(msg, { fn, reason, key })，須opt.debug為true才輸出。前兩者不受opt.debug影響
  * @param {Boolean} [opt.logDetail=false] 輸入未給opt.funLog時是否改以錯誤本身(遮蔽憑證後，含錯誤訊息)作為console.warn之第2引數，供除錯用，須恰為true才生效，預設false
  * @returns {Promise} 回傳Promise，於開始監聽後resolve為伺服器控制物件{ port, close }，port為實際監聽之埠，close為async函數，會拒絕其後之連線、結束全部連線(等待中之呼叫於使用者端以W_COMOR_DISCONNECTED失敗，使用者端照其設定自動重連；執行中之函數會跑完，仍在等候opt.authenticate、opt.filterFuncs之請求於通過後仍會執行，結果皆不送出)並停止自建之hapi伺服器，外部之opt.serverHapi不停止，其他路由照常，本服務掛於其上之upgrade、close、listening監聽移除(request監聽與onRequest擴充留在原處)，其後連往本服務之長輪詢得403、WebSocket得400；關閉時尚在交握之連線於建立時即中斷，不執行任何函數；重複呼叫(含於onClientChange內呼叫者)回傳同一個Promise，關閉動作恰一次，於onClientChange內關閉者最後一次通知為空陣列；opt無效或啟動失敗則reject，須await或.catch
@@ -207,8 +208,8 @@ async function core(opt) {
     let serverHapi = rd.strict('serverHapi', null, (v) => !v || isHapiServer(v), 'a hapi server') || null
 
 
-    //pathPolling, 決定本服務掛於何處, 給了而無效者拒絕; 不以/起首者與任何請求皆不相符, 服務啟動而無人能連上. 空字串視為未給, 同使用者端之ioSettings.path
-    let pathPolling = rd.strict('pathPolling', null, (v) => v === '' || (isestr(v) &amp;&amp; v.startsWith('/')), 'a string starting with /')
+    //pathPolling, 決定本服務掛於何處, 給了而無效者拒絕; 不以/起首者與須經改寫才能送出者, 與任何請求皆不相符, 服務啟動而無人能連上. 空字串視為未給, 同使用者端之ioSettings.path
+    let pathPolling = rd.strict('pathPolling', null, (v) => v === '' || isUrlPath(v), 'a percent-encoded URL path starting with /')
 
 
     //authenticate與filterFuncs, 與存取控制相關, 給了而無效者拒絕, 不靜默放行; checkTimeoutMs為兩者各別之時限
@@ -225,17 +226,15 @@ async function core(opt) {
     let fnClientChange = rd('onClientChange', null, isfun, 'a function', 'none')
 
 
-    //optFuncs, 給了而讀不到者(讀取即拋錯, 或取其原型即拋錯如已撤銷之Proxy)拒絕, 其餘非一般物件者視為未給
+    //optFuncs, 為各函數內之this; 給了而讀不到者(讀取即拋錯, 或取其原型即拋錯如已撤銷之Proxy)拒絕, 其餘非一般物件者視為未給
     rd.strict('funcs', null, (v) => Object.getPrototypeOf(v) !== undefined, 'a readable object')
     let optFuncs = rd('funcs', null, isPlainObj, 'a plain object', 'none')
 
 
-    //funcs, 全部可用函數名稱, 僅於此處賦值, 之後不再改動(各token可用之函數另由getAllowedFuncs依token取得); 讀取成員即拋錯者拒絕, 不以原生錯誤回應
-    let funcs = []
+    //fns, 開放之函數(名稱對應函數本體), 只含自有且值為函數者; 名單與函數本體皆於建立時一次取妥, 其後增刪改opt.funcs不影響已建立之服務; 讀取成員即拋錯者拒絕, 不以原生錯誤回應
+    let fns = new Map()
     try {
-        funcs = keys(optFuncs).filter(function(k) {
-            return isfun(optFuncs[k])
-        })
+        fns = new Map(keys(optFuncs).map((k) => [k, optFuncs[k]]).filter((v) => isfun(v[1])))
     }
     catch (err) {
         throw new Error('invalid opt.funcs: must be a readable object')
@@ -243,10 +242,11 @@ async function core(opt) {
 
 
     //hasReserved, getFuncs為使用者端取得函數名稱清單所用之保留名稱, 同名之函數無法被呼叫, 故不列入名單並於下方提示
-    let hasReserved = funcs.includes('getFuncs')
-    funcs = funcs.filter(function(k) {
-        return k !== 'getFuncs'
-    })
+    let hasReserved = fns.delete('getFuncs')
+
+
+    //funcs, 全部可用函數名稱, 依opt.funcs之次序, 其後不再改動(各token可用之函數另由getAllowedFuncs依token取得)
+    let funcs = Array.from(fns.keys())
 
 
     //diag, 診斷之唯一出口: opt.funLog為函數則交之, 否則console.warn, 不以debug為條件, 永不拋錯; 不把opt直接交給getDiag, 因其會讀到繼承鍵
@@ -293,7 +293,7 @@ async function core(opt) {
     }
 
 
-    //getAllowedFuncs, 依token取得該token可用之函數名稱, 只會resolve, 取得失敗者為null(原因只於伺服器端回報); 過濾結果只對該token有效, 傳入filterFuncs者為複本故其就地修改不影響共用之funcs
+    //getAllowedFuncs, 依token取得該token可用之函數名稱, 只會resolve, 取不到者(拋錯、reject、逾時、非陣列)回null而原因只交report; 過濾結果只對該token有效, 傳入filterFuncs者為複本故其就地修改不影響共用之funcs
     async function getAllowedFuncs(token) {
         if (fnFilter === null) {
             return funcs
@@ -309,10 +309,8 @@ async function core(opt) {
         }
         try {
 
-            //用lodash之filter, 不呼叫該陣列自身之方法(可能被改寫或移除)
-            return filter(r.msg, function(v) {
-                return funcs.includes(v)
-            })
+            //與開放之函數取交集, 次序與重複照其結果; 用lodash之filter, 不呼叫該陣列自身之方法(可能被改寫或移除)
+            return filter(r.msg, (v) => fns.has(v))
 
         }
         catch (err) {
@@ -458,10 +456,10 @@ async function core(opt) {
                 try {
 
                     //call, 須同時為opt.funcs之函數名稱且為該token可用者
-                    if (isestr(func) &amp;&amp; funcs.includes(func) &amp;&amp; allowed.includes(func) &amp;&amp; isfun(optFuncs[func])) {
+                    if (isestr(func) &amp;&amp; fns.has(func) &amp;&amp; allowed.includes(func)) {
 
                         //call func in opt.funcs
-                        let output = await optFuncs[func](input)
+                        let output = await Reflect.apply(fns.get(func), optFuncs, [input])
 
                         //output, undefined無法經JSON傳輸, 轉為null使回覆必含output鍵; 其餘無法傳輸者由packReply改以序列化失敗回覆
                         reply.output = (output === undefined) ? null : output
@@ -633,7 +631,7 @@ export default WComorSocketioServer
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 31 2026 04:26:39 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Jan 01 2027 05:13:28 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
