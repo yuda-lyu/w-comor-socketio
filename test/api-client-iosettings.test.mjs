@@ -1,4 +1,4 @@
-//使用者端opt.ioSettings中由本套件處理之鍵path、retries與autoConnect: 以真實socket.io連線, 只連127.0.0.1
+//使用者端opt.ioSettings中由本套件處理之鍵path、retries、autoConnect與forceNew: 以真實socket.io連線, 只連127.0.0.1
 //規則帳本: sgud/rule/rulebook.md
 import assert from 'assert/strict'
 import SocketIOClient from 'socket.io-client'
@@ -44,6 +44,9 @@ describe('api-client-iosettings', function() {
                 [{ path: new String('') }, '/socket.io'], // eslint-disable-line no-new-wrappers
                 [{ path: '/' }, '/'],
                 [{ path: '/a/b' }, '/a/b'],
+                [{ path: '/a/b/' }, '/a/b/'],
+                [{ path: '/%E4%B8%AD%20a/%23%3F' }, '/%E4%B8%AD%20a/%23%3F'], //以百分比編碼書寫者
+                [{ path: '/a:@!$&()*+,;=~._-' }, '/a:@!$&()*+,;=~._-'],
                 [{ path: new String('/a') }, '/a'], // eslint-disable-line no-new-wrappers
             ]
             for (let [ioSettings, path] of rows) {
@@ -55,11 +58,14 @@ describe('api-client-iosettings', function() {
             }
         })
 
-        tt('其餘非字串者與不以/起首者以固定訊息reject, 不建立連線物件, 不改用預設', async function() {
-            let bads = [0, 1, NaN, false, true, 10n, Symbol('/a'), {}, [], ['/a'], () => '/a', Object(0), { toString: () => '/a' }, 'a', ' /a', new String('a')] // eslint-disable-line no-new-wrappers
+        tt('其餘非字串者、不以/起首者與解析後即不同於所寫者, 以固定訊息reject, 不建立連線物件, 不改用預設', async function() {
+            let bads = [
+                0, 1, NaN, false, true, 10n, Symbol('/a'), {}, [], ['/a'], () => '/a', Object(0), { toString: () => '/a' }, 'a', ' /a', new String('a'), // eslint-disable-line no-new-wrappers
+                '/a?b=1', '/a?', '/a#b', '/a#', '/a b', '/a ', '/a\tb', '/a\n', '/中', '/é', '/a\u200b', '/.', '/./a', '/a/./b', '/..', '/../a', '/a/../b', '/a/..', '/%2e/a', '/a\\b', '/"a"', '/{a}', '/<a>', new String('/a b'), // eslint-disable-line no-new-wrappers
+            ]
             for (let path of bads) {
                 let { sock, err } = await made({ path })
-                assert.deepEqual([err, sock], [ERR, undefined], String(Object.prototype.toString.call(path)))
+                assert.deepEqual([err, sock], [ERR, undefined], `${Object.prototype.toString.call(path)} ${typeof path === 'string' ? path : ''}`)
             }
         })
 
@@ -134,15 +140,59 @@ describe('api-client-iosettings', function() {
             assert.equal(c.errors.length, 1)
         })
 
-        tt('應用端先以autoConnect為false連往同主機之其他命名空間(共用同一個Manager)者, 照常連線, 不使該命名空間連線', async function() {
-            let l = await lib({ funcs: { f: (v) => v } })
-            let other = SocketIOClient(`${l.url}/other`, { autoConnect: false })
-            defer(() => other.disconnect())
-            let { pm, c } = client(l.url, { ioSettings: {} })
-            let s = await settle(pm, 5000)
-            assert.equal(s.state, 'resolved')
-            assert.deepEqual([await s.v.f('a'), c.open, other.active], ['a', 1, false])
-        })
+        for (let forceNew of [false, undefined]) {
+            tt(`應用端先以autoConnect為false連往同主機之其他命名空間者, 照常連線, 不使該命名空間連線: forceNew為${forceNew}`, async function() {
+                let l = await lib({ funcs: { f: (v) => v } })
+                let other = SocketIOClient(`${l.url}/other`, { autoConnect: false })
+                defer(() => other.disconnect())
+                let { pm, c } = client(l.url, { ioSettings: { forceNew } })
+                let s = await settle(pm, 5000)
+                assert.equal(s.state, 'resolved')
+                assert.deepEqual([await s.v.f('a'), c.open, other.active], ['a', 1, false])
+            })
+        }
+
+    })
+
+
+    describe('forceNew', function() {
+
+        //列: [案名, ioSettings, 與應用端自己之連線共用與否]
+        for (let [name, given, shared] of [
+            ['未給', {}, false],
+            ['undefined', { forceNew: undefined }, false],
+            ['null', { forceNew: null }, false],
+            ['true', { forceNew: true }, false],
+            ['false', { forceNew: false }, true],
+        ]) {
+            tt(`${name}: ${shared ? '與同主機之應用端連線共用一條' : '自己一條連線, 應用端中斷其連線者不受影響'}; 不改寫呼叫端之物件`, async function() {
+                let ioSettings = { reconnection: false, transports: ['websocket'], ...given }
+                let keep = { ...ioSettings }
+
+                //只看連線物件之歸屬, 不發起連線: 兩個使用者端恆為各自一條, 與forceNew無關; 主機名稱各案相異, 因socket.io-client於行程內依主機記住連線物件
+                await noNet(async function(spy) {
+                    let host = `http://force-new-${name}.invalid`
+                    let other = SocketIOClient(`${host}/other`, { reconnection: false })
+                    client(host, { ioSettings })
+                    client(host, { ioSettings })
+                    let conns = Array.from(spy.sockets, (sock) => sock.io)
+                    assert.equal(new Set(conns).size, 2)
+                    assert.deepEqual(conns.map((io) => io === other.io), [shared, false])
+                })
+
+                let l = await lib({ funcs: { f: (v) => v } })
+                let other = SocketIOClient(`${l.url}/other`, { reconnection: false, transports: ['websocket'] })
+                defer(() => other.disconnect())
+                let { pm, c } = client(l.url, { ioSettings })
+                let wo = (await settle(pm, 5000)).v
+                assert.equal(await wo.f('a'), 'a')
+                other.io.engine.close()
+                await wait(100)
+                assert.equal(c.close, shared ? 1 : 0)
+                assert.equal((await settle(wo.f('b'), 5000)).state, shared ? 'rejected' : 'resolved')
+                assert.deepEqual(ioSettings, keep)
+            })
+        }
 
     })
 

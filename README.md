@@ -310,24 +310,60 @@ await srv.close()
 - 未給`opt.host`即監聽全部網路介面;只供本機使用者應設`opt.host: '127.0.0.1'`
 - 伺服端不提供任何檔案,自建之hapi伺服器對socket.io以外之路徑皆回404;要由同一個埠提供網頁者,自建hapi伺服器加入路由後以`opt.serverHapi`給予(範例見`srv.mjs`)
 - `client.close()`掛在建構所回傳之Promise上,`.then()`所回傳之新Promise沒有此方法,故須保留原Promise
-- 使用端之`opt.url`須為`協定://主機:埠`之形式,其後只可接`/`、查詢參數與`#`,不可接其他路徑(socket.io把路徑當成命名空間,永遠連不上;反向代理之子路徑請用`opt.ioSettings.path`):協定為`http`、`https`、`ws`或`wss`;主機只含英數、`-`、`_`、`.`,或為方括號內之IPv6位址(如`http://[::1]:8080`);其內之使用者名稱與密碼不使用,身分請用`opt.token`,兩者內之`/`、`\`、`?`、`#`須以百分比編碼(未編碼者即為主機段之結束);頭尾空白會先去除,其餘任何一處不可含空白或控制字元。於瀏覽器另可用相對網址:`/`、`/?a=1`或`//主機:埠`,未寫者取自頁面
-- 使用端之`opt.ioSettings.path`須為以`/`起首之字串,如`/my-path/`,未給、`null`與空字串取預設;伺服端以`opt.pathPolling`給同一路徑(由反向代理改寫路徑者除外)
+- 使用端之`opt.url`須為`協定://主機:埠`之形式,其後只可接`/`、查詢參數與`#`,不可接其他路徑(socket.io把路徑當成命名空間,永遠連不上;反向代理之子路徑請用`opt.ioSettings.path`):協定為`http`、`https`、`ws`或`wss`;主機只含英數、`-`、`_`、`.`,或為方括號內之IPv6位址(如`http://[::1]:8080`);其內之使用者名稱與密碼不使用,身分請用`opt.token`,兩者內之`/`、`\`、`?`、`#`須以百分比編碼(未編碼者即為主機段之結束);頭尾空白會先去除,其餘任何一處不可含空白、控制字元或格式字元(如零寬空格)。於瀏覽器另可用相對網址:`/`、`/?a=1`或`//主機:埠`,未寫者取自頁面
+- 使用端之`opt.ioSettings.path`須為以`/`起首而可直接用於網址之路徑,如`/my-path/`:不可含`?`、`#`、`\`、空白、非ASCII字元與`.`、`..`之路徑段,要用其他文字者以百分比編碼書寫(如`/%E4%B8%AD/`),未給、`null`與空字串取預設;伺服端以`opt.pathPolling`給同一文字(由反向代理改寫路徑者除外),規則相同.使用端於Node.js以輪詢連線者,路徑內之`|`與`'`亦須以百分比編碼,否則連不上
+- 各使用端各自一條連線(`opt.ioSettings.forceNew`預設`true`).給`false`者與同一頁面或行程內以`socket.io-client`連往同一主機者共用一條:重連等連線層之設定由先建立者決定,由任一方中斷底層連線時兩者皆中斷
+- 使用端接收單則訊息之上限:於Node.js以WebSocket連線者為`opt.ioSettings.maxPayload`(位元組,下層`ws`之預設為104857600),超過者該連線中斷並依設定重連,等待中之呼叫以`W_COMOR_DISCONNECTED`失敗;以輪詢連線者與瀏覽器內沒有上限,此設定無作用
+- `opt.error`所收之連線錯誤為遮蔽憑證後之複本:可讀`name`、`message`、`type`與`description`(以輪詢連線者為HTTP狀態碼;以WebSocket連線者為物件,其`message`含狀態碼),不含請求物件、完整網址與標頭
 - 使用端之`opt.ioSettings.extraHeaders`:於Node以輪詢連線時,伺服器若把請求轉址至另一來源,這些標頭會一併送去;憑證請以`opt.token`給,不放標頭
 - 不支援`opt.ioSettings.retries`(socket.io-client之重送):一律以0建立,給了0以外之值者於`opt.debug: true`時警告一次;`ackTimeout`因此沒有作用。須重試者請由程式自行再次呼叫
 - 不支援延後連線(`opt.ioSettings.autoConnect`):一律以`true`建立,給了其他值者於`opt.debug: true`時警告一次;要延後連線者請延後建立`WComorSocketioClient`
-- 輸入與函數之結果以JSON傳輸:`undefined`(含未給輸入者)以`null`傳輸;函數、類別、`Symbol`與`toJSON`回傳`undefined`者無法傳輸,`BigInt`與循環參照亦同.輸入無法傳輸者不送出,該次呼叫以`W_COMOR_INVALID_INPUT`失敗;結果無法傳輸者以`W_COMOR_REMOTE_ERROR`失敗,訊息為`can not serialize output`
+- 輸入與結果之傳輸見〈輸入與結果之傳輸〉
+- 函數名單與各函數於建立伺服端時取一次,其後增加、刪除或改寫`opt.funcs`之成員者,不影響已建立之伺服端;要更換請關閉後重新建立
 - 使用端之回呼(`opt.open`、`opt.close`、`opt.error`、`opt.reconn`)拋錯時,該錯誤照樣拋出(Node.js預設使行程結束),但不影響自動重連與各呼叫之結果
 - 伺服端只收文字訊息,收到二進位者中斷該連線;使用端之輸入皆以JSON文字送出
 - `opt.maxMessageBytes`以實際傳輸之位元組計,JSON內之引號與反斜線因跳脫而各多算;超過者以WebSocket送出時由伺服端中斷該連線,以長輪詢送出時由伺服端回413,本套件之使用端隨之中斷並依設定重連
 - 函數名稱以路徑解讀(同`lodash`之`toPath`):`a.b`與`a["b"]`指同一處,使用端只提供其一;各層皆為一般物件,`a.0`之`a`亦不是陣列
 - 一個函數名稱可為另一名稱之前段(如`user`與`user.group`),使用端兩者皆可呼叫,與`opt.funcs`內之次序無關。下列名稱略過而無法呼叫,其餘照常可用:下層名稱與函數本身之屬性同名者(如有`user`時之`user.name`、`user.length`),以及任一段為`constructor`、`prototype`或`__proto__`者
-- 伺服端函數之頂層名稱不可用`then`:使用端略過該名稱而無法呼叫(操作物件由Promise交出,含名為`then`之函數者會被當成Promise);`then.x`與`a.then`可用
+- 函數名稱勿取為`then`或`toJSON`(含`["then"]`等同一路徑之寫法),使用端略過這兩個名稱而無法呼叫:使用端之操作物件由Promise交出,含名為`then`之函數者會被當成Promise;含名為`toJSON`之函數者,以`JSON.stringify`處理該物件即送出一次呼叫.`then.x`、`a.then`、`a.toJSON`可用
 - `getFuncs`為保留名稱(使用端以此取得函數名單):`opt.funcs`內有此名稱之函數時不列入名單,啟動時提示一次,其餘函數照常
 - 自寫伺服端者:回覆須帶與請求相同之`_id`,正常完成者帶`output`,沒有完成者另帶`reject: true`,兩者皆無者該次呼叫以`invalid reply`失敗;對函數名稱`getFuncs`之回覆,其`output`須為`{ sys: 'sys', funcs: 名稱陣列 }`,其他形狀視為取得名單失敗
-- `opt.debug: true`時,給了而無效因而改用預設之選項各警告一次;`debug`、`funLog`、`logDetail`三者本身無效者除外
+- `opt.debug: true`時,給了而無效因而改用預設之選項,每個行程對同一選項各警告一次;`debug`、`funLog`、`logDetail`三者本身無效者除外
 - 取得函數名單失敗(如驗證不通過)而連線仍在或仍會重連者,建構之Promise不落定,待其後某次重連取得名單才完成;失敗之原因只經`opt.error`通知.沒有可用之`opt.error`(未給或非函數)者,於`opt.debug: true`時警告一次(每個行程一次,不含原因);未給`opt.error`又未開`opt.debug`者看不出原因.連線失敗之原因同樣只經`opt.error`通知:尚未取得函數名單者依前述警告,已取得者之重連失敗不警告
-- 使用端之連線已永久終止(重連次數用盡、`opt.ioSettings.reconnection`為`false`而連不上或中斷、伺服端主動中斷、被伺服端拒絕而不再重連)而尚未取得函數名單者,建構之Promise以`err.code`為`W_COMOR_DISCONNECTED`失敗;須重連者請另行建立
+- 使用端之連線已永久終止(重連次數用盡、`opt.ioSettings.reconnection`為`false`而連不上或中斷、伺服端主動中斷、被伺服端拒絕而不再重連)而尚未取得函數名單者,建構之Promise以`err.code`為`W_COMOR_DISCONNECTED`失敗;未接住者成為未處理之rejection,Node.js預設使行程結束
+- 使用端之連線已永久終止者,尚未送出與其後之呼叫皆以`W_COMOR_DISCONNECTED`失敗且不再送出,亦不再觸發任何回呼;須重連者請另行建立
 - 部署:每則訊息才驗證token,連線本身不驗證,亦不限制連線數,請於伺服端之前(反向代理、防火牆)限制
+
+### 輸入與結果之傳輸
+- 輸入與結果皆依`JSON.stringify`之規則以JSON傳輸,下列之值於收到時與給出時不同:
+
+| 給出之值 | 收到之值 |
+| --- | --- |
+| 物件內為`undefined`、函數、類別或`Symbol`之成員 | 沒有該鍵 |
+| 陣列內之`undefined`、函數、類別或`Symbol` | `null` |
+| `NaN`、`Infinity`、`-Infinity` | `null` |
+| `-0` | `0` |
+| `Date` | ISO 8601格式之字串;無效之日期為`null` |
+| `Map`、`Set`、`RegExp`、`Error` | `{}`(內容與錯誤訊息皆不傳,請先轉為一般物件、陣列或字串) |
+| 有`toJSON`之物件 | 其`toJSON`之回傳值 |
+
+- 只有整個值無法表示者該次呼叫才失敗:值本身為函數、類別、`Symbol`或其`toJSON`回傳`undefined`,或任何一層有`BigInt`、循環參照、拋錯之`toJSON`
+- 整個值為`undefined`(含未給輸入者)以`null`傳輸
+- 輸入無法傳輸者不送出,該次呼叫以`W_COMOR_INVALID_INPUT`失敗;結果無法傳輸者以`W_COMOR_REMOTE_ERROR`失敗,訊息為`can not serialize output`
+
+## Breaking changes (after 1.0.112)
+
+| Item | Now | What to do |
+| --- | --- | --- |
+| Connection of a client (`opt.ioSettings.forceNew`) | Every client has its own connection: the default is `true`. With `false` it shares one connection with the connections that the page or the process makes by `socket.io-client` to the same host, and their settings, such as reconnection, apply | Give `false` only when the connection has to be shared |
+| `opt.ioSettings.path` (client) and `opt.pathPolling` (server) | It must be a path that can be used in a url as it is: no `?`, `#`, `\`, white space or non-ASCII character, and no `.` or `..` as a part. Otherwise the Promise rejects, on the client with `invalid opt.url or opt.ioSettings: can not create a connection`, on the server with `invalid opt.pathPolling: must be a percent-encoded URL path starting with /` | Percent-encode other characters, for example `/%E4%B8%AD/`, and give the same text on both sides |
+| Connection errors given to `opt.error` (client) | A copy without credentials. `name`, `message`, `type` and `description` (the HTTP status for polling; `{ type, message, error }` for WebSocket) can be read. The request object, the full url and the headers are not included | Read these four only |
+| Members of `opt.funcs` that are added, removed or replaced after the server was created (server) | They have no effect on that server: the list and the functions are taken once | Close the server and create a new one |
+| A function named `toJSON` (client) | The name is skipped, like `then`, and the other functions can be used. `a.toJSON` can be used | Give the function another name |
+| `opt.url` with a format character inside it, such as a zero width space (client) | The Promise rejects with `invalid opt.url or opt.ioSettings: can not create a connection` and nothing is connected | Remove it, or percent-encode it |
+
+### Fixes
+* When the connection is permanently gone, calls that were not sent yet reject and are never sent, also when the application opens a shared connection again.
 
 ## Breaking changes (after 1.0.107)
 
@@ -340,7 +376,7 @@ await srv.close()
 * A warning when the function list can not be obtained, also because the connection fails before the list was received, and there is no usable `opt.error` (client): with `opt.debug: true` one fixed line is printed (`opt.funLog` or `console.warn`), once for each process. It does not contain the reason; give `opt.error` to get it. Without `opt.error` and without `opt.debug` nothing shows the reason, as before.
 
 ### Fixes
-* The client connects also when the application itself first made a socket.io-client connection to the same host with `autoConnect: false`. socket.io-client shares one manager for a host, so the client of this package never connected.
+* The client connects also when it shares its connection with one that the application itself made by socket.io-client with `autoConnect: false` (versions after 1.0.112 share only with `ioSettings.forceNew: false`).
 * (1.0.111) The server keeps working when an upgrade request is dropped half way. `engine.io` (6.6.13 or later) and `ws` (8.23.4 or later) are now dependencies of this package, so updating it also updates them. After the update, check with `npm ls engine.io ws` that no older version is left, and restart the service.
 
 ## Breaking changes (after 1.0.106)

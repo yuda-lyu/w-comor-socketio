@@ -86,8 +86,8 @@ function wrap(v) {
 let BAD_CHARS = ['!', '$', '&', '(', ')', '*', ',', '=', '~', '+', ';', '{', '}', '"', '\'', '`']
 
 
-//SPACES, 不收之空白與控制字元(頭尾者已先去除, 不在此限)
-let SPACES = [' ', '\t', '\n', '\r', '\v', '\f', '\u00a0', '\u2028', '\u3000', '\ufeff', '\0', '\x01', '\x1f', '\x7f', '\x85', '\x9f']
+//SPACES, 不收之空白、控制字元與看不見之格式字元(頭尾者已先去除, 不在此限)
+let SPACES = [' ', '\t', '\n', '\r', '\v', '\f', '\u00a0', '\u2028', '\u3000', '\ufeff', '\0', '\x01', '\x1f', '\x7f', '\x85', '\x9f', '\u200b', '\u00ad', '\u2060', '\u200d', '\u202e']
 
 
 //BAD_URL_PATHS, 網址之主機與埠之後不收之路徑: 判定以所寫者為準, 解析後為/者(如/./)亦不收
@@ -113,7 +113,7 @@ describe('api-client-url', function() {
             ['於Node.js不收相對網址', ['/', '/?x=1', '//srv:1', '//srv:1/', '/x']],
             ['主機含不收之字元', ['%73', ' ', ...BAD_CHARS].flatMap(wrap).map((v) => `http://${v}:1`)],
             ['主機含不收之字元之其他寫法', [`http://\${host}:1`, 'http://srv1,srv2:1', 'http://%31%32%37.0.0.1:1', 'http://127.0.0.1%2e:1', 'http://127.0.0.1;x', 'http://127.0.0.1;x:1/?@y', 'http://127.0.0.1;x:1?@y', 'http://127.0.0.1;x:1#@y', 'http://u:p@127.0.0.1;x:1', 'http://u:p/x@srv:1']],
-            ['去頭尾空白後任何一處含空白或控制字元(各處各一)', SPACES.flatMap((v) => [`ht${v}tp://srv:1`, `http:/${v}/srv:1`, `http://${v}srv:1`, `http://s${v}rv:1`, `http://srv${v}:1`, `http://srv:${v}1`, `http://srv:1${v}/`, `http://u${v}:p@srv:1`, `http://srv:1/?a${v}b`, `http://srv:1?${v}b`, `http://srv:1/#a${v}b`, `http://[::${v}1]:1`])],
+            ['去頭尾空白後任何一處含空白、控制字元或格式字元(各處各一)', SPACES.flatMap((v) => [`ht${v}tp://srv:1`, `http:/${v}/srv:1`, `http://${v}srv:1`, `http://s${v}rv:1`, `http://srv${v}:1`, `http://srv:${v}1`, `http://srv:1${v}/`, `http://u${v}:p@srv:1`, `http://srv:1/?a${v}b`, `http://srv:1?${v}b`, `http://srv:1/#a${v}b`, `http://[::${v}1]:1`])],
             ['主機總長逾253或單段逾63', [`${'a'.repeat(63)}.`.repeat(3) + 'a'.repeat(62), 'a'.repeat(300), 'a'.repeat(64), `srv.${'a'.repeat(64)}.x`].map((v) => `http://${v}:1`)],
             ['埠為0、逾65535或不是數字', ['http://srv:0', 'http://srv:00/', 'ws://srv:0', 'http://srv:65536', 'http://srv:1x', 'http://srv:-1', 'http://srv:+1', 'http://srv:1:2']],
             ['方括號內不是IPv6, 或IPv6沒有方括號', ['http://[srv]:1', 'http://s[r]v:1', 'http://[::1]x:1', 'http://[::1', 'http://::1:1', 'http://[fe80::1%25eth0]:1', 'http://[1.2.3.4]:1']],

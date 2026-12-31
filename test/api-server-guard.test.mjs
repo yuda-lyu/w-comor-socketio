@@ -542,12 +542,13 @@ describe('api-server-guard', function() {
             assert.equal(spy.calls.length, 0)
         })
 
-        tt('建立後成員改為讀取即拋錯者, 該次呼叫以該錯誤reject, 其餘函數照常', async function() {
+        tt('建立後成員改為讀取即拋錯者, 不影響已建立之服務', async function() {
             let funcs = { f: () => 1, g: () => 2 }
             let l = await lib({ funcs })
             let r = await raw(l)
             Object.defineProperty(funcs, 'f', Object.getOwnPropertyDescriptor(genBadGetter('f', 'late getter'), 'f'))
-            assert.deepEqual(await r.rpc('f', null), { _id: 'id-1', output: { err: 'late getter', name: 'Error' }, reject: true })
+            assert.throws(() => funcs.f, { message: 'late getter' })
+            assert.equal((await r.rpc('f', null)).output, 1)
             assert.equal((await r.rpc('g', null)).output, 2)
         })
 

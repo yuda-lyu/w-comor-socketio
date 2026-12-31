@@ -505,6 +505,24 @@ describe('api-client', function() {
             await assertNoUnhandled()
         })
 
+        it('C5: 重連後於opt.open內呼叫先前取得之函數即成功, 不待重新取得名單', async function() {
+            let fx = await fixture()
+            let wo = null
+            let opens = 0
+            let st = null
+            let open = function() {
+                opens++
+                if (opens === 2) {
+                    st = settle(wo.add({ p1: 1, p2: 2 }))
+                }
+            }
+            wo = await new WComorSocketioClient({ url: fx.url, ioSettings: RECONN, open })
+            assert.strictEqual((await settle(wo.drop(null))).state, 'rejected')
+            await waitUntil(() => st !== null, 'open again')
+            assert.strictEqual((await st).v, 3)
+            await assertNoUnhandled()
+        })
+
         it('C5: 連線中斷期間才發出之呼叫由socket.io緩衝, 重連後送出並resolve; 同時中斷時已送出者reject', async function() {
             let fx = await fixture()
             let buffered = null

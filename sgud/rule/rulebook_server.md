@@ -11,7 +11,7 @@
 - 判準:已套.測試:〈R1〉、guard〈回覆欄位與訊息之解析〉.
 
 ### R2 execFunction 不得產生未處理之rejection,函數名稱須為字串,回覆另組新物件
-- 規則:`execFunction` 內之 `authenticate`、`getAllowedFuncs` 只會 resolve,函數本體之 `await` 在 try/catch 內;catch 只用 `wsemi` 之 `cvErr` 轉換(R14).回覆為另組之 `reply`(`{ _id }` 加 `output`,失敗時加 `reject`),不以請求物件為底,故請求之 `token`、`func`、`input` 與多餘鍵不會送回,請求所帶之 `reject` 亦不沿用.比對函數名稱前須 `isestr(func)`,且須同時為 `funcs`(建立時取得之函數名稱)與該 token 之 `allowed` 所含,並於呼叫時再確認 `isfun`.
+- 規則:`execFunction` 內之 `authenticate`、`getAllowedFuncs` 只會 resolve,函數本體之 `await` 在 try/catch 內;catch 只用 `wsemi` 之 `cvErr` 轉換(R14).回覆為另組之 `reply`(`{ _id }` 加 `output`,失敗時加 `reject`),不以請求物件為底,故請求之 `token`、`func`、`input` 與多餘鍵不會送回,請求所帶之 `reject` 亦不沿用.比對函數名稱前須 `isestr(func)`,且須同時為建立時取得之函數(`fns.has`,R30)與該 token 之 `allowed` 所含.
 - 盤點:`git grep -n "await " src/WComorSocketioServer.mjs` ; `git grep -n "isestr(func)" src/WComorSocketioServer.mjs` ; `git grep -n "reply" src/WComorSocketioServer.mjs`
 - 判準:已套.測試:〈R2〉〈R3〉〈R4〉、guard〈回覆欄位與訊息之解析〉.
 
@@ -21,9 +21,9 @@
 - 判準:已套.測試:〈R3〉、guard〈authenticate: 恰為true才通過, 且有時限〉(15 種結果 × 直接回傳與 Promise,另加永不完成、拒絕值之形狀、`checkTimeoutMs` 之有效與無效值).
 
 ### R4 函數名單依token計算並於呼叫時驗證,失敗只回固定訊息
-- 規則:共用之 `funcs` 只於建立時賦值,不得再被改寫;`getAllowedFuncs(token)` 每次呼叫對該 token 計算,經 `callCheck` 呼叫(時限同 R3),傳給 `filterFuncs` 者為複本,結果須為陣列並與 `funcs` 取交集,以 lodash 之 `filter` 取之,不呼叫該陣列自身之方法;呼叫函數時須同時驗證 `funcs` 與 `allowed`.拋錯、reject、逾時、結果非陣列、讀取其元素即拋錯者回 `null`,該次呼叫以 `can not filter functions` 失敗而函數不執行,原因只於伺服器端回報(R12):`filterFuncs` 屬伺服器自己之設定,其錯誤文字不送給使用者端.驗證不通過者不呼叫 `filterFuncs`.
-- 盤點:`git grep -n "funcs = " src/WComorSocketioServer.mjs`(3 處,皆於建立時:`let funcs = []`、`funcs = keys(optFuncs)…`、去除保留名稱之 `funcs = funcs.filter(…)`〔R26〕) ; `git grep -n "msg\.filter" src`(應為 0) ; `git grep -n "allowed" src/WComorSocketioServer.mjs`
-- 判準:已套.測試:〈R4〉、guard〈filterFuncs: 失敗只回固定訊息, 且有時限〉.
+- 規則:共用之 `funcs` 只於建立時賦值,不得再被改寫;`getAllowedFuncs(token)` 每次呼叫對該 token 計算,經 `callCheck` 呼叫(時限同 R3),傳給 `filterFuncs` 者為複本,結果須為陣列並與建立時取得之函數取交集(次序與重複者維持),以 lodash 之 `filter` 與 `fns.has` 取之,不呼叫該陣列自身之方法;呼叫函數時須同時驗證 `fns` 與 `allowed`.拋錯、reject、逾時、結果非陣列、讀取其元素即拋錯者回 `null`,該次呼叫以 `can not filter functions` 失敗而函數不執行,原因只於伺服器端回報(R12):`filterFuncs` 屬伺服器自己之設定,其錯誤文字不送給使用者端.驗證不通過者不呼叫 `filterFuncs`.
+- 盤點:`git grep -n "funcs = " src/WComorSocketioServer.mjs`(1 處,於建立時由 `fns` 取其名稱) ; `git grep -n "msg\.filter" src`(應為 0) ; `git grep -n "allowed" src/WComorSocketioServer.mjs`
+- 判準:已套.測試:〈R4〉、guard〈filterFuncs: 失敗只回固定訊息, 且有時限〉、funcs(次序與重複、300 組隨機結果).
 
 ### R7 伺服器端回覆須必達
 - 規則:回覆之字串一律由 `packReply(_id, reply)` 產生.回覆序列化失敗時改送帶 `_id` 之 `can not serialize output`;`_id` 本身亦無法再序列化時改送不帶 `_id` 者,使每則請求皆有回覆且 `send` 永不拋錯.備援之回覆不得依賴任何未經確認可序列化之遠端值.函數回 `undefined` 時 `output` 改為 `null`(JSON 會丟掉 `undefined`);回傳值序列化後整個消失者依 R15.送出拋錯者回報(R12,`reason` 為 `send`).呼叫 `execFunction` 處另接 `.catch` 為最後一道.
@@ -86,5 +86,10 @@
 
 ### R26 `getFuncs` 為保留名稱
 - 規則:使用者端以 `getFuncs` 取得函數名單.`opt.funcs` 內有同名之函數者不列入名單(不傳給 `filterFuncs`,亦不可呼叫),建立時經 `diag` 輸出恰一次固定提示(`reason` 為 `reservedName`,時機與形式同 R19),不拒絕啟動,其餘函數照常.
-- 盤點:`git grep -n "getFuncs" src`(非註解者 5 處:使用者端取得名單 1;伺服器端判定有無、去除、提示、回覆名單各 1)
+- 盤點:`git grep -n "getFuncs" src`(非註解者 4 處:使用者端取得名單 1;伺服器端去除並得知有無〔`fns.delete`〕、提示、回覆名單各 1)
 - 判準:已套.測試:transfer〈保留名稱getFuncs〉.
+
+### R30 函數名單與函數本體於建立時取一次
+- 規則(同族四套件同一寫法):`fns` 為 `Map`(名稱 → 函數),由 `opt.funcs` 之自有可列舉成員取其為函數者一次建立,其後之名單(`funcs`)、可呼叫之判定(`fns.has`)與所執行之函數(`fns.get`)皆取自該處:建立後增加、刪除、改寫 `opt.funcs` 之成員者不影響已建立之服務,以存取器給之成員只讀一次.函數以 `Reflect.apply(fns.get(func), optFuncs, [input])` 呼叫,`this` 為所給之 `opt.funcs` 本身(`w-comor-hapi` 為其淺層複本).
+- 盤點:`git grep -n "fns\.\|optFuncs\[" src/WComorSocketioServer.mjs`(`fns.has` 2、`fns.get` 1、`fns.delete` 1、`fns.keys` 1;`optFuncs[` 1 處,於建立 `fns` 時)
+- 判準:已套.測試:funcs 全檔、guard〈opt.funcs須為一般物件〉.

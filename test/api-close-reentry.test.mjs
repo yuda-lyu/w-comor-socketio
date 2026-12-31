@@ -239,7 +239,7 @@ describe('api-close-reentry', function() {
                 p = r.pm.close()
                 seen = { ...r.c, errors: [...r.c.errors] }
             })
-            let r = client(fx.url, { ioSettings })
+            let r = client(fx.url, { ioSettings: { ...ioSettings, forceNew: false } })
             await Promise.all([first, r.pm])
             let again = new Promise((resolve) => other.once('connect', resolve))
             fx.sockets[0].conn.close(true)

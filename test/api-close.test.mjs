@@ -434,14 +434,14 @@ describe('api-close', function() {
             await check({ ioSettings: { parser: {} } }) //由socket.io-client於建立連線物件時拋錯, 早於任何連線, 故不可換掉Manager.open
         })
 
-        tt('與直接使用socket.io-client而連往同主機之其他命名空間者共用同一條連線時, 只關閉自己: 另一者之訊息、事件與重連照常', async function() {
+        tt('forceNew為false而與直接使用socket.io-client連往同主機之其他命名空間者共用同一條連線時, 只關閉自己: 另一者之訊息、事件與重連照常', async function() {
             let spy = spyClientInternals()
             defer(spy.restore)
             let fx = await fixture((socket, req, f) => f.reply(socket, req, { sys: 'sys', funcs: [] }))
             fx.io.of('/b').on('connect', (socket) => {
                 socket.on('message', (msg) => socket.send(msg))
             })
-            let { pm, c } = client(fx.url, { ioSettings: RECONN })
+            let { pm, c } = client(fx.url, { ioSettings: { ...RECONN, forceNew: false } })
             let sa = Array.from(spy.sockets)[0]
             let sb = ioClient(`${fx.url}/b`, RECONN)
             defer(() => sb.close())

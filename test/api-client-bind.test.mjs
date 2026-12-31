@@ -43,6 +43,8 @@ describe('api-client-bind', function() {
         ['then不提供, then.x與a.then照常', ['then', 'then.x', 'a.then', 'ok'], [null, 'then.x', 'a.then', 'ok']],
         ['then之其他寫法亦不提供', ['["then"]', '[then]', 'then.x', 'ok'], [null, null, 'then.x', 'ok']],
         ['只有then', ['then'], [null]],
+        ['toJSON之各種寫法皆不提供, toJSON.x與a.toJSON照常', ['toJSON', '["toJSON"]', 'toJSON.x', 'a.toJSON'], [null, null, 'toJSON.x', 'a.toJSON']],
+        ['只有toJSON', ['toJSON'], [null]],
     ]
     for (let [title, names, runs] of rows) {
         tt(`同一名單之任意排列, 綁定結果相同(${title}): 建構之Promise resolve, 略過者不影響其餘, opt.error 0次, 未呼叫者不執行`, async function() {
@@ -63,6 +65,16 @@ describe('api-client-bind', function() {
             assert.equal(shapes.size, 1, [...shapes].join('\n')) //整個操作物件之形狀亦相同
         })
     }
+
+    tt('對操作物件執行JSON.stringify不送出呼叫, 伺服器端有名為toJSON之函數者亦同', async function() {
+        await withNames(async function(bind) {
+            await bind(['toJSON', 'a.b', 'ok'], async function({ wo, called }) {
+                assert.equal(JSON.stringify(wo), '{"a":{}}')
+                assert.deepEqual(await runNames(wo, ['ok']), ['ok'])
+                assert.deepEqual(called, ['ok'])
+            })
+        })
+    })
 
     tt('各層皆為一般物件(下層為數字者亦同), 其內容為一般屬性(可列舉、改寫、刪除)', async function() {
         await withNames(async function(bind) {

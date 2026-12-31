@@ -16,8 +16,8 @@ export function defer(fn) {
 }
 
 
-//tt, 一案: 無論成敗皆收尾; 成功者另斷言過程中(含收尾)沒有未處理之rejection
-export function tt(name, fn) {
+//tt, 一案: 無論成敗皆收尾; 成功者另斷言過程中(含收尾)未處理之rejection恰為unhandled所列之訊息, 未給者為沒有
+export function tt(name, fn, unhandled = []) {
     it(name, async function() {
         let w = watchUnhandled()
         let got = []
@@ -30,7 +30,7 @@ export function tt(name, fn) {
             }
             got = await w.stop()
         }
-        assert.deepEqual(got, [], 'unhandled rejection')
+        assert.deepEqual(got, unhandled, 'unhandled rejection')
     })
 }
 

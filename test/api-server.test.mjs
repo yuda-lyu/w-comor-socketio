@@ -301,13 +301,13 @@ describe('api-server', function() {
             assert.strictEqual(m.reject, undefined)
         })
 
-        it('R2: 建立後被改為非函數之函數, 呼叫時回固定訊息而非拋錯', async function() {
+        it('R2: 建立後於opt.funcs被改為非函數之函數, 照常執行建立時所給者', async function() {
             let fs = makeFuncs()
             let l = await lib({ funcs: fs })
             let r = await raw(l)
             fs['add'] = 123
             let m = await r.rpc('add', { p1: 1, p2: 2 })
-            assertFail(m, FUNC_MSG_FIXED)
+            assert.strictEqual(m.output, 3)
             await assertNoUnhandled()
         })
 
@@ -889,12 +889,28 @@ describe('api-server', function() {
             assert.strictEqual(m.output, 3)
         })
 
-        let badPaths = [['數字', 123], ['物件', {}], ['不以/起首之字串', 'ws-test'], ['不以/起首而以/結尾之字串', 'ws-test/'], ['空白', ' ']]
+        let badPaths = [
+            ['數字', 123], ['物件', {}], ['不以/起首之字串', 'ws-test'], ['不以/起首而以/結尾之字串', 'ws-test/'], ['空白', ' '],
+
+            //解析後即不同於所寫者: 使用者端所請求者不會是此路徑
+            ['含?之字串', '/a?b=1'], ['含#之字串', '/a#b'], ['含空白之字串', '/a b'], ['含非ASCII字元之字串', '/中文'], ['含.段之字串', '/a/./b'], ['含..段之字串', '/a/../b'], ['含反斜線之字串', '/a\\b'],
+        ]
         badPaths.forEach(function([name, v]) {
             it(`RA: opt.pathPolling為${name}時拒絕, 不改用預設路徑`, async function() {
-                await assert.rejects(lib({ funcs: makeFuncs(), pathPolling: v }), { message: 'invalid opt.pathPolling: must be a string starting with /' })
+                await assert.rejects(lib({ funcs: makeFuncs(), pathPolling: v }), { message: 'invalid opt.pathPolling: must be a percent-encoded URL path starting with /' })
             })
         })
+
+        for (let transports of [['polling'], ['websocket']]) {
+            it(`RA: opt.pathPolling與使用者端之path皆以百分比編碼書寫者, 連得上並可呼叫: ${transports[0]}`, async function() {
+                let path = '/%E4%B8%AD%20%23'
+                let l = await lib({ funcs: makeFuncs(), pathPolling: path })
+                let pm = new WComorSocketioClient({ url: l.url, ioSettings: { reconnection: false, transports, path } })
+                let wo = await pm
+                assert.strictEqual(await wo.add({ p1: 1, p2: 2 }), 3)
+                await pm.close()
+            })
+        }
 
         let noPaths = [['undefined', undefined], ['null', null], ['空字串', '']]
         noPaths.forEach(function([name, v]) {

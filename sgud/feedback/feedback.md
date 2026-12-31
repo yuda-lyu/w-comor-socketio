@@ -36,3 +36,7 @@
 | 2026-12-26 | 自有套件 | w-comor-socketio | #30 `opt.ioSettings.autoConnect` 給 `false` 者永不連線:本套件沒有另行開始連線之方法,故沒有任何通知,建構之 Promise 不落定,各呼叫亦無從取得.建議比照 `retries` 一律以 `true` 建立並於 `opt.debug` 為 `true` 時提示,或給了而無效即拒,待主控裁定 | `sgud/rule/rulebook_client.md` R27、`sgud/rule/rulebook.md`〈已知限制〉;`src/WComorSocketioClient.mjs` 建立連線物件處 |
 | 2026-12-26 | 自有套件 | wsemi(`getOptReader`) | #31 `rd.warn(key, desc, defDesc)` 之訊息固定為 `invalid opt.<key>: must be …, using default …`,用於[沒有給而建議給]之提示時讀來像給錯值.建議 `rd.warn` 可指定開頭字樣(如 `missing`),同族四套件之 `notifyNoFuncs` 即可寫成較貼切之句 | `sgud/rule/rulebook_client.md` R28 |
 | 2026-12-26 | 自有套件 | w-comor-socketio(承接 #30) | #32 處置:主控裁定比照 `retries` 固定為 `true`,給了其他值者於 `opt.debug` 為 `true` 時提示一次,已完成;共用 Manager 而其 `autoConnect` 為 `false` 者亦照常連線 | `sgud/rule/rulebook_client.md` R23;`test/api-client-iosettings.test.mjs` |
+| 2027-01-01 | 自有套件 | w-comor-socketio | #33 `opt.ioSettings.path` 與 `opt.pathPolling` 含未編碼之豎線或單引號者:Node.js 之長輪詢連不上,WebSocket 可連(下層對路徑之編碼不同).已列為已知限制,是否改為拒絕待裁示 | `sgud/rule/rulebook.md`〈已知限制〉 |
+| 2027-01-01 | 全域技能 | role-coder-for-validate | #34 建議於漏做掃描補:把監聽之移除提前者,須查同一輪內是否還有後續事件(如 `connect_error` 之後之 `disconnect`);同步移除會少通知而單檔測試看不出 | `sgud/exp/experience.md` E18;本輪全套測試查出 6 案 |
+| 2027-01-01 | 自有套件 | (處置,承接 #33) | 維持並列為已知限制,不改為拒絕:瀏覽器內兩種傳輸是否受影響未測 | 主控 2027-01-01 |
+| 2027-01-01 | 全域技能 | (處置,承接 #34) | 採,已寫入 role-coder-for-validate(`references/服務與外部值.md`) | 主控 2027-01-01 |
