@@ -53,7 +53,7 @@ export async function raw(l, ioOpt) {
 
 //fixture, 啟動夾具伺服器, 供控制回覆內容
 export async function fixture(handler) {
-    let fx = await startFixture(8851, handler)
+    let fx = await startFixture(handler)
     defer(fx.close)
     return fx
 }

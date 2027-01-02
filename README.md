@@ -14,9 +14,10 @@ A http and websocket communicator in nodejs and browser. Mapping functions from 
 ## 何時用 / 不適用
 - 適用:瀏覽器或Node.js使用端經socket.io(含長輪詢退路,斷線自動重連)像呼叫本地函數一樣呼叫Node.js伺服端函數(輸入為單一物件)
 - 適用:呼叫失敗須依`err.code`分辨原因:伺服端未正常完成者(函數拒絕或拋錯、驗證不通過、無此函數或該token不可用、結果無法序列化)為`W_COMOR_REMOTE_ERROR`,再以`err.message`分辨;另有斷線、已關閉、輸入無法傳輸.四者皆為reject
-- 適用:以`opt.authenticate`、`opt.filterFuncs`依token把關,或以`opt.serverHapi`掛入既有hapi伺服器
+- 適用:以`opt.authenticate`、`opt.filterFuncs`依token把關(連線時與每次呼叫),或以`opt.serverHapi`掛入既有hapi伺服器
+- 適用:函數須知道呼叫者是誰:以`opt.getUserIdByToken`由token取得使用者識別碼,函數以第2引數`{ userId }`收到.本項只回答「是誰」,能動哪些資料仍由各函數自行判定
 - 適用:要由程式停止伺服端(`close()`)與使用端(`client.close()`)
-- 不適用:由函數自行判斷呼叫者身分或其資料權限.函數只收到`input`,不知道呼叫者是誰;`input`內自報之身分不可當成授權依據;`opt.filterFuncs`限制的是「能呼叫哪些函數」,不是「能動哪些資料」
+- 不適用:由本套件判定能動哪些資料.`opt.filterFuncs`限制的是「能呼叫哪些函數」,不是「能動哪些資料」;`input`內自報之身分不可當成授權依據
 - 不適用:單次呼叫之輸入很大.單則訊息預設至多1,000,000位元組,以`opt.maxMessageBytes`調整;超過者不執行,且使用端之該連線中斷(WebSocket由伺服端中斷;長輪詢由伺服端回413,使用端隨之中斷),該連線等待中之呼叫皆以`W_COMOR_DISCONNECTED`失敗,依設定自動重連後恢復
 - 不適用:瀏覽器頁面與伺服端不同來源且未經反向代理(伺服端未開socket.io之CORS,預設之長輪詢會被瀏覽器擋下)
 - 不適用:使用端要接收伺服端廣播或推播,請用`w-conver-socketio`
@@ -28,7 +29,7 @@ A http and websocket communicator in nodejs and browser. Mapping functions from 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
 | WComorSocketioClient | opt, [opt.url], [opt.token], [opt.ioSettings], [opt.open], [opt.close], [opt.error], [opt.reconn], [opt.debug], [opt.funLog] | 建立SocketIO使用者(Node.js與Browser)端物件 |
-| WComorSocketioServer | [opt], [opt.serverHapi], [opt.port], [opt.host], [opt.pathPolling], [opt.authenticate], [opt.filterFuncs], [opt.checkTimeoutMs], [opt.funcs], [opt.maxMessageBytes], [opt.onClientChange], [opt.debug], [opt.funLog], [opt.logDetail] | 建立socket.io伺服器 |
+| WComorSocketioServer | [opt], [opt.serverHapi], [opt.port], [opt.host], [opt.pathPolling], [opt.authenticate], [opt.filterFuncs], [opt.getUserIdByToken], [opt.checkTimeoutMs], [opt.funcs], [opt.maxMessageBytes], [opt.maxNodes], [opt.onClientChange], [opt.debug], [opt.funLog], [opt.logDetail] | 建立socket.io伺服器 |
 
 <!-- wpt:api:end -->
 
@@ -304,6 +305,7 @@ await client.close()
 await srv.close()
 ```
 
+- 伺服端與使用端須為同一版,且皆晚於1.0.113:使用端於連線時帶token,給了`opt.authenticate`之伺服端據以決定是否建立連線
 - 每次呼叫皆須接住reject(`await`置於`try/catch`,或`.catch`),未接住者成為未處理之rejection,Node.js預設使行程結束
 - 要表達驗證不通過請回`false`;`opt.authenticate`拋錯與reject代表檢查本身失敗,同樣不通過並會留紀錄(交`opt.funLog`,未給則`console.warn`)
 - `new WComorSocketioServer(opt)`回傳之Promise須`await`或`.catch`:選項無效或啟動失敗(如埠被占用)時reject,未接住者成為未處理之rejection而使行程結束
@@ -314,8 +316,9 @@ await srv.close()
 - 使用端之`opt.ioSettings.path`須為以`/`起首而可直接用於網址之路徑,如`/my-path/`:不可含`?`、`#`、`\`、空白、非ASCII字元與`.`、`..`之路徑段,要用其他文字者以百分比編碼書寫(如`/%E4%B8%AD/`),未給、`null`與空字串取預設;伺服端以`opt.pathPolling`給同一文字(由反向代理改寫路徑者除外),規則相同.使用端於Node.js以輪詢連線者,路徑內之`|`與`'`亦須以百分比編碼,否則連不上
 - 各使用端各自一條連線(`opt.ioSettings.forceNew`預設`true`).給`false`者與同一頁面或行程內以`socket.io-client`連往同一主機者共用一條:重連等連線層之設定由先建立者決定,由任一方中斷底層連線時兩者皆中斷
 - 使用端接收單則訊息之上限:於Node.js以WebSocket連線者為`opt.ioSettings.maxPayload`(位元組,下層`ws`之預設為104857600),超過者該連線中斷並依設定重連,等待中之呼叫以`W_COMOR_DISCONNECTED`失敗;以輪詢連線者與瀏覽器內沒有上限,此設定無作用
-- `opt.error`所收之連線錯誤為遮蔽憑證後之複本:可讀`name`、`message`、`type`與`description`(以輪詢連線者為HTTP狀態碼;以WebSocket連線者為物件,其`message`含狀態碼),不含請求物件、完整網址與標頭
+- `opt.error`所收之連線錯誤為另組而遮蔽憑證者:可讀`name`、`message`、`stack`、`type`與`description`(以輪詢連線者為HTTP狀態碼;以WebSocket連線者為`{ type, message, error }`,其`message`含狀態碼);伺服端拒絕連線者為`name`、`message`、`stack`與`data`(伺服端有附者).不含請求物件、完整網址與標頭
 - 使用端之`opt.ioSettings.extraHeaders`:於Node以輪詢連線時,伺服器若把請求轉址至另一來源,這些標頭會一併送去;憑證請以`opt.token`給,不放標頭
+- 使用端之`opt.ioSettings.auth`(物件或函數):其內之`token`一律由本套件以`opt.token`給,其餘之鍵照送
 - 不支援`opt.ioSettings.retries`(socket.io-client之重送):一律以0建立,給了0以外之值者於`opt.debug: true`時警告一次;`ackTimeout`因此沒有作用。須重試者請由程式自行再次呼叫
 - 不支援延後連線(`opt.ioSettings.autoConnect`):一律以`true`建立,給了其他值者於`opt.debug: true`時警告一次;要延後連線者請延後建立`WComorSocketioClient`
 - 輸入與結果之傳輸見〈輸入與結果之傳輸〉
@@ -323,16 +326,20 @@ await srv.close()
 - 使用端之回呼(`opt.open`、`opt.close`、`opt.error`、`opt.reconn`)拋錯時,該錯誤照樣拋出(Node.js預設使行程結束),但不影響自動重連與各呼叫之結果
 - 伺服端只收文字訊息,收到二進位者中斷該連線;使用端之輸入皆以JSON文字送出
 - `opt.maxMessageBytes`以實際傳輸之位元組計,JSON內之引號與反斜線因跳脫而各多算;超過者以WebSocket送出時由伺服端中斷該連線,以長輪詢送出時由伺服端回413,本套件之使用端隨之中斷並依設定重連
+- `opt.maxNodes`(伺服端,預設5000000)為單則訊息之元素數上限,元素數為字串以外之`{`、`[`、`,`之個數(呼叫本身占4個):超過者不解析、不執行,只有該次呼叫以`W_COMOR_REMOTE_ERROR`與`too many elements in message`失敗,連線與其他呼叫不受影響
+- `opt.getUserIdByToken`(伺服端):傳入`(token)`,回傳非空字串或其Promise;每次呼叫於`opt.authenticate`與`opt.filterFuncs`通過之後執行一次,不快取.取得者函數以第2引數`{ userId }`收到;結果為其他值、拋錯、拒絕或逾`opt.checkTimeoutMs`者,函數不執行,該次呼叫以`W_COMOR_REMOTE_ERROR`與`can not identify user`失敗.未給者函數只收到`input`
 - 函數名稱以路徑解讀(同`lodash`之`toPath`):`a.b`與`a["b"]`指同一處,使用端只提供其一;各層皆為一般物件,`a.0`之`a`亦不是陣列
 - 一個函數名稱可為另一名稱之前段(如`user`與`user.group`),使用端兩者皆可呼叫,與`opt.funcs`內之次序無關。下列名稱略過而無法呼叫,其餘照常可用:下層名稱與函數本身之屬性同名者(如有`user`時之`user.name`、`user.length`),以及任一段為`constructor`、`prototype`或`__proto__`者
 - 函數名稱勿取為`then`或`toJSON`(含`["then"]`等同一路徑之寫法),使用端略過這兩個名稱而無法呼叫:使用端之操作物件由Promise交出,含名為`then`之函數者會被當成Promise;含名為`toJSON`之函數者,以`JSON.stringify`處理該物件即送出一次呼叫.`then.x`、`a.then`、`a.toJSON`可用
 - `getFuncs`為保留名稱(使用端以此取得函數名單):`opt.funcs`內有此名稱之函數時不列入名單,啟動時提示一次,其餘函數照常
-- 自寫伺服端者:回覆須帶與請求相同之`_id`,正常完成者帶`output`,沒有完成者另帶`reject: true`,兩者皆無者該次呼叫以`invalid reply`失敗;對函數名稱`getFuncs`之回覆,其`output`須為`{ sys: 'sys', funcs: 名稱陣列 }`,其他形狀視為取得名單失敗
+- 自寫伺服端者:回覆須帶與請求相同之`_id`,正常完成者帶`output`,沒有完成者另帶`reject: true`,兩者皆無者該次呼叫以`undefined`成功;對函數名稱`getFuncs`之回覆,其`output`須為`{ sys: 'sys', funcs: 名稱陣列 }`,其他形狀視為取得名單失敗
 - `opt.debug: true`時,給了而無效因而改用預設之選項,每個行程對同一選項各警告一次;`debug`、`funLog`、`logDetail`三者本身無效者除外
 - 取得函數名單失敗(如驗證不通過)而連線仍在或仍會重連者,建構之Promise不落定,待其後某次重連取得名單才完成;失敗之原因只經`opt.error`通知.沒有可用之`opt.error`(未給或非函數)者,於`opt.debug: true`時警告一次(每個行程一次,不含原因);未給`opt.error`又未開`opt.debug`者看不出原因.連線失敗之原因同樣只經`opt.error`通知:尚未取得函數名單者依前述警告,已取得者之重連失敗不警告
-- 使用端之連線已永久終止(重連次數用盡、`opt.ioSettings.reconnection`為`false`而連不上或中斷、伺服端主動中斷、被伺服端拒絕而不再重連)而尚未取得函數名單者,建構之Promise以`err.code`為`W_COMOR_DISCONNECTED`失敗;未接住者成為未處理之rejection,Node.js預設使行程結束
+- 使用端之連線已永久終止(重連次數用盡、`opt.ioSettings.reconnection`為`false`而連不上或中斷、伺服端主動中斷、`reconnection`為`false`而被伺服端拒絕)而尚未取得函數名單者,建構之Promise以`err.code`為`W_COMOR_DISCONNECTED`失敗;未接住者成為未處理之rejection,Node.js預設使行程結束
 - 使用端之連線已永久終止者,尚未送出與其後之呼叫皆以`W_COMOR_DISCONNECTED`失敗且不再送出,亦不再觸發任何回呼;須重連者請另行建立
-- 部署:每則訊息才驗證token,連線本身不驗證,亦不限制連線數,請於伺服端之前(反向代理、防火牆)限制
+- 給了`opt.authenticate`之伺服端於連線時與每則訊息各驗證一次:連線時不通過者不建立連線,每則訊息不通過者只該次呼叫失敗
+- 使用端被伺服端拒絕連線時,依`opt.ioSettings`之`reconnectionDelay`、`reconnectionDelayMax`、`randomizationFactor`與`reconnectionAttempts`再連,至連上、`close()`或次數用盡為止:每次依序呼叫`opt.error`(token驗證不通過之訊息為`can not authenticate token`)與`opt.close`,再連之前呼叫`opt.reconn`.每次重新連線時重讀所給`opt`物件之`token`(無效者沿用前一個),故token到期者改寫`opt.token`即可
+- 部署:不限制連線數,請於伺服端之前(反向代理、防火牆)限制
 
 ### 輸入與結果之傳輸
 - 輸入與結果皆依`JSON.stringify`之規則以JSON傳輸,下列之值於收到時與給出時不同:
@@ -348,8 +355,27 @@ await srv.close()
 | 有`toJSON`之物件 | 其`toJSON`之回傳值 |
 
 - 只有整個值無法表示者該次呼叫才失敗:值本身為函數、類別、`Symbol`或其`toJSON`回傳`undefined`,或任何一層有`BigInt`、循環參照、拋錯之`toJSON`
-- 整個值為`undefined`(含未給輸入者)以`null`傳輸
+- 整個輸入為`undefined`(含未給輸入者)以`null`傳輸;函數回傳`undefined`者,使用端得`undefined`
 - 輸入無法傳輸者不送出,該次呼叫以`W_COMOR_INVALID_INPUT`失敗;結果無法傳輸者以`W_COMOR_REMOTE_ERROR`失敗,訊息為`can not serialize output`
+
+## Breaking changes (after 1.0.113)
+
+**The server and the client must have the same version, and it must be later than 1.0.113.** The client sends its token when it connects, and a server with `opt.authenticate` does not accept a connection without a good one.
+
+| Item | Now | What to do |
+| --- | --- | --- |
+| Connecting to a server with `opt.authenticate` | The token is checked when the client connects, and again for each call as before. When it is not accepted there is no connection: `opt.error` gets an `Error` with the message `can not authenticate token`, then `opt.close` is called, and the client connects again by its reconnection settings (`opt.reconn` is called before each attempt). The Promise stays pending until a token is accepted. With `reconnection: false`, or when `reconnectionAttempts` is used up, it rejects with `W_COMOR_DISCONNECTED` | Upgrade both sides together. Hand-written socket.io clients: give the token as `auth: { token }` |
+| `opt.token` (client) | Read again from the `opt` you gave each time the client connects again. The calls after that use it too | To change the token, set `opt.token` |
+| `token` in `opt.ioSettings.auth` (client) | Always the one of `opt.token`. The other keys are sent as given | Use `opt.token` |
+| A function that returns `undefined` (server) | The reply has no `output`, and the call resolves `undefined`. The client takes a reply with neither `output` nor `reject` as this | Compare with `undefined`, or return `null` from the function |
+| A check that rejects with an error whose `code` is `'TIMEOUT'` (server) | Reported like any other failed check. `(timeout)` is used only when the check takes longer than `opt.checkTimeoutMs` | Nothing |
+| `opt.ioSettings` given but not a plain object (client) | The message is `invalid opt.ioSettings: must be a readable object` | Nothing |
+| Connection errors given to `opt.error` (client) | An error that is made for you, with `name`, `message`, `stack`, `type` and `description` (the HTTP status for polling; `{ type, message, error }` for WebSocket), or with `name`, `message`, `stack` and `data` when the server refused the connection | Read these only |
+| A function whose name is an empty string (server) | Not in the function list | Give it a name |
+
+### New
+* `opt.getUserIdByToken` (server): `(token) => userId`. A function in `opt.funcs` then gets `{ userId }` as its second argument. It only tells who is calling; which data the user may use is still decided by each function. When no user is found the call rejects with `can not identify user` and the function does not run.
+* `opt.maxNodes` (server): the largest number of elements in one message, 5000000 by default, counted as the characters `{`, `[` and `,` outside strings. A call with more rejects with `too many elements in message`; the connection and the other calls go on.
 
 ## Breaking changes (after 1.0.112)
 

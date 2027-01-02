@@ -125,8 +125,16 @@ export async function stopHapi(server) {
 }
 
 
+//JOIN, 原生使用者端(openRaw)連線時所帶之token: startLib所起之伺服器於連線時恆放行, 不呼叫該案之authenticate, 使各案只驗每則請求之驗證; 連線時之驗證見test/api-auth.test.mjs
+export let JOIN = 'token-to-join'
+
+
 //startLib, 啟動本套件伺服器(內建hapi伺服器), 等其開始監聽, 回傳{ server, port, url, spy, close, stop }; port由替身強制為0(系統配發)並只綁本機位址, 故不必由opt給
 export async function startLib(WComorSocketioServer, opt) {
+    let fn = opt?.authenticate
+    if (typeof fn === 'function') {
+        opt = { ...opt, authenticate: (token) => token === JOIN || fn(token) }
+    }
     let spy = spyHapiServer(0)
     let pm = null
     try {
@@ -149,7 +157,7 @@ export async function startLib(WComorSocketioServer, opt) {
 
 //openRaw, 原生socket.io使用者端(不經本套件使用者端), 用於送出任意遠端訊息並收集回覆
 export async function openRaw(url, ioOpt = {}) {
-    let sock = ioClient(url, Object.assign({ reconnection: false, transports: ['websocket'] }, ioOpt))
+    let sock = ioClient(url, Object.assign({ reconnection: false, transports: ['websocket'], auth: { token: JOIN } }, ioOpt))
     let msgs = [] //收到之message事件, 已j2o
     let raws = [] //收到之原始字串
     sock.on('message', function(m) {
@@ -327,14 +335,13 @@ export function spyClientInternals() {
 }
 
 
-//startFixture, 夾具socket.io伺服器(不經本套件伺服器), 供使用者端測試控制回覆內容與連線中斷; handler(socket, req, fx)處理每個請求
-export async function startFixture(base, handler) {
-    let port = await findFreePort(base)
+//startFixture, 夾具socket.io伺服器(不經本套件伺服器, 埠由系統配發), 供使用者端測試控制回覆內容與連線中斷; handler(socket, req, fx)處理每個請求
+export async function startFixture(handler) {
     let hs = http.createServer()
-    let io = new IoServer(hs)
+    let io = new IoServer(hs, { allowUpgrades: false }) //不由長輪詢升級: 升級途中由伺服器端中斷者, 使用者端收不到關閉之通知而等到心跳逾時(約45秒)
     let fx = {
-        port,
-        url: `http://${HOST}:${port}`,
+        port: null, //監聽後給予
+        url: '',
         io,
         sockets: [],
         received: [], //收到之請求(已解析)
@@ -365,9 +372,12 @@ export async function startFixture(base, handler) {
             fx.handler(socket, req, fx)
         })
     })
-    await new Promise(function(resolve) {
-        hs.listen(port, HOST, resolve)
+    await new Promise(function(resolve, reject) {
+        hs.once('error', reject)
+        hs.listen(0, HOST, resolve)
     })
+    fx.port = hs.address().port
+    fx.url = `http://${HOST}:${fx.port}`
     return fx
 }
 

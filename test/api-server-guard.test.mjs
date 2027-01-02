@@ -135,13 +135,13 @@ describe('api-server-guard', function() {
             assert.equal((await r.rpc('f', null)).output, 'ok')
         })
 
-        //拒絕值之形狀不影響回覆與紀錄筆數; 使用方自己以code TIMEOUT拒絕者記為逾時(只影響標籤)
+        //拒絕值之形狀不影響回覆與紀錄筆數; 逾時只由本套件之計時判定, 使用方自己以code TIMEOUT拒絕者不記為逾時
         let odd = [
             ['undefined', () => undefined, THROWN, { errType: 'undefined' }],
             ['已撤銷之Proxy', genRevoked, THROWN, { errType: 'Proxy' }],
             ['讀取code即拋錯者', () => genBadGetter('code'), THROWN, { errType: 'object' }],
             ['{ reason }為cancelled者', () => ({ reason: 'cancelled' }), THROWN, { errType: 'string' }],
-            ['{ code }為TIMEOUT者', () => ({ code: 'TIMEOUT' }), 'authenticate (timeout) failed', { errType: 'object', errCode: 'TIMEOUT' }],
+            ['{ code }為TIMEOUT者', () => ({ code: 'TIMEOUT' }), THROWN, { errType: 'object', errCode: 'TIMEOUT' }],
         ]
         for (let [name, get, label, brief] of odd) {
             tt(`拒絕值為${name}: 仍以固定訊息回覆, 恰一筆紀錄`, async function() {
@@ -440,13 +440,13 @@ describe('api-server-guard', function() {
             })
             let r = await raw(l)
             let calls = [
-                ['ok', 1], ['und', null], ['getFuncs', { sys: 'sys', funcs: ['ok', 'und', 'bad', 'big', 'fn'] }],
+                ['ok', 1], ['und', undefined], ['getFuncs', { sys: 'sys', funcs: ['ok', 'und', 'bad', 'big', 'fn'] }],
                 ['bad', { err: 'x', name: 'Error' }, true], ['big', { err: SER }, true], ['fn', { err: SER }, true], ['ghost-mark', { err: FIND }, true],
             ]
             for (let [func, output, reject] of calls) {
                 r.send({ token: 'TK-mark', _id: func, func, input: 'IN-mark', clientId: 'CID-mark', extra: { a: 'EX-mark' }, reject: 'RJ-mark' })
                 let m = await r.waitMsg((v) => v._id === func)
-                assert.deepEqual(m, reject ? { _id: func, output, reject } : { _id: func, output })
+                assert.deepEqual(m, JSON.parse(JSON.stringify({ _id: func, output, reject }))) //值為undefined者沒有該鍵
             }
             assert.equal(/TK-mark|IN-mark|CID-mark|EX-mark|RJ-mark|clientId|token|input/.test(r.raws.join('')), false)
         })
@@ -618,7 +618,7 @@ describe('api-server-guard', function() {
                 let wo = await pm
                 assert.equal(await wo.f('a'.repeat(1500)), 1500)
                 let held = settle(wo.hold(null))
-                await waitUntil(() => n === 3, 'hold received') //取名單、f、hold
+                await waitUntil(() => n === 4, 'hold received') //連線、取名單、f、hold
                 let s = await settle(wo.f('a'.repeat(2500)))
                 assertCallErr(s, 'W_COMOR_DISCONNECTED', 'connection is closed before getting the reply')
                 assertCallErr(await held, 'W_COMOR_DISCONNECTED', 'connection is closed before getting the reply')

@@ -27,7 +27,7 @@ describe('api-client-guard', function() {
     describe('連線目標給了而無效即拒, 不改連預設網址', function() {
 
         let URL_ERR = 'invalid opt.url: must be a non-empty string'
-        let IO_ERR = 'invalid opt.ioSettings: must be a plain object'
+        let IO_ERR = 'invalid opt.ioSettings: must be a readable object'
         let NEW_ERR = 'invalid opt.url or opt.ioSettings: can not create a connection'
 
         let badUrls = [
@@ -125,10 +125,16 @@ describe('api-client-guard', function() {
             assert.deepEqual([c.open, c.close, c.reconn], [1, 0, 0])
         }
 
+        //joined, 首次(連線時)通過, 其後(取名單)依f之驗證函數
+        let joined = (f) => {
+            let n = 0
+            return () => n++ === 0 || f()
+        }
+
         let rejects = [
-            ['驗證結果為false', { authenticate: () => false }, AUTH],
-            ['驗證拋錯', { authenticate: throwMark }, AUTH],
-            ['驗證逾時', { authenticate: () => new Promise(() => {}), checkTimeoutMs: 50 }, AUTH],
+            ['驗證結果為false', { authenticate: joined(() => false) }, AUTH],
+            ['驗證拋錯', { authenticate: joined(throwMark) }, AUTH],
+            ['驗證逾時', { authenticate: joined(() => new Promise(() => {})), checkTimeoutMs: 50 }, AUTH],
             ['取得可用之函數失敗', { filterFuncs: throwMark }, 'can not filter functions'],
         ]
         for (let [name, o, message] of rejects) {
@@ -156,7 +162,8 @@ describe('api-client-guard', function() {
             let spy = spyClientInternals()
             defer(spy.restore)
             let pass = false
-            let l = await lib({ authenticate: () => pass, funcs: { f: () => 1 } })
+            let n = 0
+            let l = await lib({ authenticate: () => ++n % 2 === 1 || pass, funcs: { f: () => 1 } }) //每條連線依序為連線時與取名單, 只有後者依pass
             let { pm, c } = client(l.url, { ioSettings: RECONN })
             let sock = Array.from(spy.sockets)[0]
             await waitUntil(() => c.errors.length === 1, 'first failure')
@@ -318,7 +325,7 @@ describe('api-client-guard', function() {
             })
         }
 
-        tt('重連時被伺服器端拒絕者視為永久終止: 中斷期間緩衝者與其後發出者皆失敗, opt.error恰一次, 不再重連', async function() {
+        tt('重連時被伺服器端拒絕而再連次數用盡者視為永久終止: 中斷期間緩衝者與其後發出者皆失敗, opt.error每次拒絕恰一次, 不再重連', async function() {
             let spy = spyClientInternals()
             defer(spy.restore)
             let n = 0
@@ -326,20 +333,20 @@ describe('api-client-guard', function() {
             fx.io.use((socket, next) => next(++n > 1 ? new Error('refused') : undefined))
             let buffered = null
             let r = client(fx.url, {
-                ioSettings: RECONN,
+                ioSettings: { ...RECONN, reconnectionAttempts: 1 },
                 close: () => {
-                    buffered = settle(wo.f(1))
+                    buffered = buffered || settle(wo.f(1))
                 },
             })
             let wo = await r.pm
             fx.sockets[0].conn.close()
-            await waitUntil(() => r.c.errors.length === 1, 'refused')
+            await waitUntil(() => r.c.errors.length === 2, 'refused twice')
             assertCallErr(await buffered, 'W_COMOR_DISCONNECTED', 'connection is refused and will not reconnect')
             assertCallErr(await settle(wo.f(1)), 'W_COMOR_DISCONNECTED', 'client is disconnected, can not call: f')
             assert.deepEqual(spy.left(), { names: [], pendings: 0 })
             await settle(new Promise(() => {}), 200) //已逾數次重連間隔(30毫秒)
-            assert.equal(n, 2)
-            assert.deepEqual(r.c.errors.map((e) => e.message), ['refused'])
+            assert.equal(n, 3)
+            assert.deepEqual(r.c.errors.map((e) => e.message), ['refused', 'refused'])
         })
 
     })

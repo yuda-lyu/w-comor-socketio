@@ -40,3 +40,11 @@
 | 2027-01-01 | 全域技能 | role-coder-for-validate | #34 建議於漏做掃描補:把監聽之移除提前者,須查同一輪內是否還有後續事件(如 `connect_error` 之後之 `disconnect`);同步移除會少通知而單檔測試看不出 | `sgud/exp/experience.md` E18;本輪全套測試查出 6 案 |
 | 2027-01-01 | 自有套件 | (處置,承接 #33) | 維持並列為已知限制,不改為拒絕:瀏覽器內兩種傳輸是否受影響未測 | 主控 2027-01-01 |
 | 2027-01-01 | 全域技能 | (處置,承接 #34) | 採,已寫入 role-coder-for-validate(`references/服務與外部值.md`) | 主控 2027-01-01 |
+| 2027-01-02 | 自有套件 | w-comor-socketio(承接 #23、#24、#26) | #35 處置:已完成.四套件共用之函數由 `w-comor-core` 提供,本套件改用之並刪除自寫者,只留依傳輸方式而異之 `readUrl`、`maskConnErr` | `sgud/rule/rulebook.md` R37;`test/api-core.test.mjs` |
+| 2027-01-02 | 自有套件 | w-comor-socketio、w-comor-websocket | #36 使用者端重連時之權杖:本套件每次重連重讀 `opt.token`,w-comor-websocket 於建立時讀一次.是否統一,以及 `opt.token` 可否給函數,待裁示 | `sgud/rule/rulebook_client.md` R36;`test/api-auth.test.mjs` |
+| 2027-01-02 | 自有套件 | wsemi(承接 #23、#25 之 `readUrl`) | #37 1.9.138 尚無收 socket.io 網址之共用函數,本套件之 `readUrl` 維持自寫 | 已安裝版之 `src` 內沒有該函數 |
+| 2027-01-02 | 全域技能 | role-coder-for-validate | #38 建議於〈改動前先搜測試〉補:刪除原始碼之檔或資料夾前,另搜測試輔助工具內以資料夾為單位複製或列舉它者(`cpSync`、`readdirSync`);只搜匯入之名稱找不到 | 同系列套件刪除 `src/util/` 後 10 案因 `ENOENT` 轉紅 |
+| 2027-01-02 | 全域技能 | role-coder-for-test | #39 建議於敵意輸入之參考檔補:斷言錯誤物件不含憑證或請求物件者,須遞迴 `errors`(`AggregateError`)與 `cause`;主機名稱對到多個位址而連線被拒即為此形,以單一位址測不到 | 以 `localhost` 之未使用埠實測 |
+| 2027-01-02 | 自有套件 | 處置 | #40 承接 #36:四套件統一為重新連線時重讀 `opt.token`,無效者沿用前一個,已列入 w-comor-mqtt、w-comor-websocket、w-comor-hapi 之後續任務;`opt.token` 不收函數(更換者改寫所給 `opt` 之 `token` 即可) | 主控裁定 |
+| 2027-01-02 | 自有套件 | 處置 | #41 承接 #37:已知,待 wsemi 收此類函數後改用 | 主控排程 |
+| 2027-01-02 | 全域技能 | 處置 | #42 承接 #38、#39:已補入 role-coder-for-validate Step 2 第 6 點與 role-coder-for-test `references/hostile-input-options-identity.md` 第 14 點 | 設定庫提交紀錄 |

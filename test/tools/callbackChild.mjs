@@ -24,7 +24,7 @@ async function runCase([site, act]) {
     let conns = 0
     let lists = 0
 
-    let fx = await startFixture(8951, function(socket, req, f) {
+    let fx = await startFixture(function(socket, req, f) {
         if (req.func === 'add') {
             f.reply(socket, req, req.input.p1 + req.input.p2)
             return

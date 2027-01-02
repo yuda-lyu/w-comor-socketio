@@ -41,6 +41,14 @@ function watch(url, ioSettings, hook = () => {}, extra = {}) {
 }
 
 
+//startRefusing, 起一個恆拒絕連線之夾具伺服器, 回傳其網址
+async function startRefusing() {
+    let fx = await fixture(listOf)
+    fx.io.use((socket, next) => next(new Error('refused')))
+    return fx.url
+}
+
+
 //quiet, 已逾數次重連間隔(30毫秒), 供斷言其後不再發生任何事
 function quiet() {
     return settle(new Promise(() => {}), 250)
@@ -55,10 +63,10 @@ describe('api-nofuncs', function() {
         ['伺服器端主動中斷(可重連之設定)', RECONN, (fx) => fx.sockets.at(-1).disconnect(true), CLOSED, ['open', 'close']],
         ['設定為不自動重連之中斷', NO_RECONN, (fx) => fx.sockets.at(-1).conn.close(true), CLOSED, ['open', 'close']],
         ['重連次數用盡', ATTEMPTS, (fx) => fx.close(), GAVE_UP, ['open', 'close', 'error', 'error']],
-        ['重連時被伺服器端拒絕', RECONN, (fx) => {
+        ['重連時被伺服器端拒絕而再連次數用盡', ATTEMPTS, (fx) => {
             fx.io.use((socket, next) => next(new Error('refused')))
             fx.sockets.at(-1).conn.close(true)
-        }, REFUSED, ['open', 'close', 'reconn', 'error']],
+        }, REFUSED, ['open', 'close', 'reconn', 'error', 'close', 'reconn', 'error', 'close', 'reconn', 'error']],
     ]
 
 
@@ -66,11 +74,8 @@ describe('api-nofuncs', function() {
     let fails = [
         ['不自動重連而連不上', () => DEAD_URL, NO_RECONN, FAILED, ['error']],
         ['從未連上而重連次數用盡', () => DEAD_URL, ATTEMPTS, GAVE_UP, ['error', 'error', 'error']],
-        ['首次連線即被伺服器端拒絕', async () => {
-            let fx = await fixture(listOf)
-            fx.io.use((socket, next) => next(new Error('refused')))
-            return fx.url
-        }, RECONN, REFUSED, ['error']],
+        ['首次連線即被伺服器端拒絕而不自動重連', startRefusing, NO_RECONN, REFUSED, ['error']],
+        ['首次連線即被伺服器端拒絕而再連次數用盡', startRefusing, ATTEMPTS, REFUSED, ['error', 'close', 'reconn', 'error', 'close', 'reconn', 'error']],
         ['不自動重連而底層連上後隨即中斷(connect_error與disconnect各一次)', async () => {
             let fx = await fixture(listOf)
             fx.io.engine.on('connection', (conn) => conn.close(true))

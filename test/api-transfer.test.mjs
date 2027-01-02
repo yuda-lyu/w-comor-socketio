@@ -85,7 +85,7 @@ describe('api-transfer', function() {
                 let l = await lib({ funcs: { f: () => get(), ok: () => undefined } })
                 let wo = await client(l.url).pm
                 assertCallErr(await settle(wo.f(null)), REMOTE, SER)
-                assert.equal(await wo.ok(null), null)
+                assert.equal(await wo.ok(null), undefined)
             })
         }
 
@@ -148,7 +148,7 @@ describe('api-transfer', function() {
 
         let odds = [{}, { reject: false }, { reject: 'true' }, { reject: 1 }, { reject: null }, { other: 1 }, { func: 'f', input: 1 }]
 
-        tt('該次呼叫以固定訊息失敗, 不留登記, 其後之呼叫正常', async function() {
+        tt('該次呼叫以undefined成功, 不留登記, 其後之呼叫正常', async function() {
             let spy = spyClientInternals()
             defer(spy.restore)
             let fx = await fixture((socket, req, f) => {
@@ -165,7 +165,7 @@ describe('api-transfer', function() {
             let { pm, c } = client(fx.url)
             let wo = await pm
             for (let i = 0; i < odds.length; i++) {
-                assertCallErr(await settle(wo.f(i)), REMOTE, 'invalid reply')
+                assert.deepEqual(await settle(wo.f(i)), { state: 'resolved', v: undefined })
                 assert.deepEqual(spy.left(), { names: [], pendings: 0 }, JSON.stringify(odds[i]))
             }
             assert.equal(await wo.f(null), 'good')
@@ -178,7 +178,7 @@ describe('api-transfer', function() {
             })
             let { pm, c } = client(fx.url)
             await waitUntil(() => c.errors.length === 1, 'notified')
-            assert.deepEqual([c.errors[0].code, c.errors[0].message], [REMOTE, 'invalid reply'])
+            assert.deepEqual([c.errors[0].code, c.errors[0].message], [REMOTE, 'unknown error'])
             assert.equal((await settle(pm, 50)).state, 'pending')
             assert.deepEqual([c.errors.length, c.close], [1, 0])
         })

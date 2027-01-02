@@ -50,7 +50,7 @@ describe('api-client', function() {
     })
 
     async function fixture(handler = defaultHandler) {
-        let fx = await startFixture(BASE, handler)
+        let fx = await startFixture(handler)
         fxs.push(fx)
         return fx
     }
@@ -182,7 +182,7 @@ describe('api-client', function() {
                 let fx = await fixture()
                 let s = await settle(new WComorSocketioClient({ url: fx.url, ioSettings: v }))
                 assert.strictEqual(s.state, 'rejected')
-                assert.strictEqual(s.e.message, 'invalid opt.ioSettings: must be a plain object')
+                assert.strictEqual(s.e.message, 'invalid opt.ioSettings: must be a readable object')
                 assert.strictEqual(fx.sockets.length, 0)
             })
         })
@@ -305,7 +305,7 @@ describe('api-client', function() {
             assert.strictEqual(await wo.fls(null), false)
             assert.strictEqual(await wo.emp(null), '')
             assert.strictEqual(await wo.nul(null), null)
-            assert.strictEqual(await wo.und(null), null)
+            assert.strictEqual(await wo.und(null), undefined)
         })
 
         it('C3: 回覆缺少_id者不處理, 其後帶_id之回覆照常落定', async function() {
@@ -322,7 +322,7 @@ describe('api-client', function() {
             assert.strictEqual(await wo.f(null), 6)
         })
 
-        it('C3: 回覆帶_id而缺少output者不是有效之回覆, 該次呼叫失敗而不永遠等待', async function() {
+        it('C3: 回覆帶_id而缺少output與reject者為函數回傳undefined, 該次呼叫以undefined落定而不永遠等待', async function() {
             let fx = await fixture(function(socket, req, fx) {
                 if (req.func === 'getFuncs') {
                     fx.reply(socket, req, { sys: 'sys', funcs: ['f'] })
@@ -332,10 +332,7 @@ describe('api-client', function() {
                 }
             })
             let wo = await new WComorSocketioClient({ url: fx.url, ioSettings: { reconnection: false } })
-            let s = await settle(wo.f(null))
-            assert.strictEqual(s.state, 'rejected')
-            assert.strictEqual(s.e.code, 'W_COMOR_REMOTE_ERROR')
-            assert.strictEqual(s.e.message, 'invalid reply')
+            assert.deepStrictEqual(await settle(wo.f(null)), { state: 'resolved', v: undefined })
         })
 
         it('C3: 非物件之訊息(null, 5, 字串)與無法解析之訊息不影響使用者端', async function() {

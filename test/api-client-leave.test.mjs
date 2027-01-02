@@ -1,14 +1,14 @@
 //使用者端於連線永久終止後離開連線, 與連線失敗之錯誤所含之內容
 //spec(規則帳本sgud/rule/rulebook_client.md R27、R32):
 //  連線永久終止者: 尚未送出之呼叫即失敗且其後不再送出; 與應用端共用之連線(ioSettings.forceNew為false)由應用端重新開啟時, 本使用者端不送出任何訊息, 不觸發任何回呼
-//  opt.error收到之連線錯誤不含token、網址與標頭所帶之憑證, 其name、message、type與description所含之狀態碼仍可讀
+//  opt.error收到之連線錯誤不含token、網址與標頭所帶之憑證, 其name、message、type與description所含之狀態碼仍可讀; 為另組者, 只帶所載之鍵而不帶請求物件, stack為原錯誤者, 原錯誤物件不變
 //  本套件不產生使用端無從接住之拒絕: 建構所回傳之Promise與各呼叫皆已接住者, 沒有未處理之拒絕; 沒有接住建構所回傳之Promise者, 該拒絕為未處理
 import assert from 'assert/strict'
 import http from 'http'
 import SocketIOClient from 'socket.io-client'
 import { Server as IoServer } from 'socket.io'
 import { tt, defer, client, fixture, RECONN } from './tools/caseHelper.mjs'
-import { HOST, settle, wait, waitUntil } from './tools/comorSocketioTools.mjs'
+import { HOST, occupyPort, settle, wait, waitUntil } from './tools/comorSocketioTools.mjs'
 import { leaks } from './tools/leak.mjs'
 
 
@@ -31,15 +31,15 @@ async function reopen(port) {
 }
 
 
-//refuse, 起一個對請求與升級皆回401之HTTP伺服器, 回傳其網址
-async function refuse() {
+//refuse, 起一個對請求與升級皆回status(預設401)之HTTP伺服器, 回傳其網址
+async function refuse(status = 401) {
     let hs = http.createServer((req, res) => {
-        res.writeHead(401)
+        res.writeHead(status)
         res.end('no')
     })
     hs.on('upgrade', (req, sock) => {
         sock.on('error', () => {})
-        sock.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+        sock.end(`HTTP/1.1 ${status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`)
     })
     await new Promise((resolve) => hs.listen(0, HOST, resolve))
     defer(function() {
@@ -47,6 +47,20 @@ async function refuse() {
         hs.close()
     })
     return `http://${HOST}:${hs.address().port}`
+}
+
+
+//unused, 沒有服務監聽之網址, 每次不同(socket.io-client依主機與埠共用連線, 同一網址用過者不再共用)
+async function unused() {
+    let busy = await occupyPort()
+    await busy.close()
+    return `http://${HOST}:${busy.port}`
+}
+
+
+//isXhr, 是否為長輪詢之請求物件
+function isXhr(v) {
+    return typeof v === 'object' && v !== null && typeof v.getResponseHeader === 'function'
 }
 
 
@@ -153,6 +167,67 @@ describe('client-leave', function() {
                 }
             })
         }
+
+        //SHOWN, 各列可讀之鍵: 輪詢之description為狀態碼, WebSocket者為其事件之type、message與error
+        let SHOWN = ['description', 'type']
+        for (let transport of ['polling', 'websocket']) {
+            for (let status of [401, 500, 0]) {
+                for (let masked of [false, true]) {
+                    tt(`${transport}, ${status === 0 ? '連線被拒' : status}, 原錯誤${masked ? '' : '不'}含憑證: 可讀之鍵恰為所載者, stack為原錯誤者${masked ? '經遮蔽' : ''}, 原錯誤物件不變`, async function() {
+                        let url = status === 0 ? await unused() : await refuse(status)
+
+                        //應用端共用同一條連線, 所收者即原錯誤物件
+                        let ioSettings = { reconnection: false, transports: [transport], forceNew: false }
+                        let app = SocketIOClient(`${url}/app`, { ...ioSettings, autoConnect: false })
+                        defer(() => app.disconnect())
+                        let raws = []
+                        app.on('connect_error', (err) => raws.push(err))
+                        app.io.on('error', (err) => {
+                            if (masked) {
+                                err.stack = `${err.stack} ${SEC}`
+                            }
+                        })
+                        let { pm, c } = client(url, { token: SEC, ioSettings })
+                        app.connect()
+                        await settle(pm)
+                        await waitUntil(() => raws.length === 1 && c.errors.length === 1, 'both get the error')
+                        let [raw, err] = [raws[0], c.errors[0]]
+
+                        assert.deepEqual(Object.keys(err).sort(), SHOWN)
+                        assert.deepEqual(Reflect.ownKeys(err).sort(), [...SHOWN, 'message', 'stack'].sort())
+                        assert.equal('context' in err, false)
+                        if (transport === 'polling') {
+                            assert.equal(err.description, status)
+                        }
+                        else {
+                            assert.deepEqual(Object.keys(err.description).sort(), ['error', 'message', 'type'])
+                        }
+
+                        //stack: 含拋出處, 與原錯誤者只差遮蔽
+                        assert.match(err.stack, /\n +at /)
+                        assert.equal(raw.stack.includes(SEC), masked)
+                        assert.equal(err.stack, raw.stack.replaceAll(SEC, '***'))
+
+                        //原錯誤: 仍帶請求物件(輪詢)與整個事件物件(WebSocket)
+                        assert.equal(raw === err, false)
+                        assert.equal(Object.hasOwn(raw, 'context'), true)
+                        assert.equal(transport === 'polling' ? isXhr(raw.context) : raw.description.target !== undefined, true)
+                    })
+                }
+            }
+        }
+
+        tt('伺服器端拒絕連線而附有資料者, 可讀之鍵恰為data; 沒有附者沒有鍵', async function() {
+            let fx = await fixture(answer)
+            let data = { note: 'x' }
+            fx.io.use((s, next) => next(Object.assign(new Error('denied'), s.handshake.auth.token === 'with' ? { data } : {})))
+            for (let [token, want] of [['with', { data }], ['without', {}]]) {
+                let { pm, c } = client(fx.url, { token })
+                await settle(pm)
+                assert.deepEqual([c.errors.length, c.errors[0].message, { ...c.errors[0] }], [1, 'denied', want])
+                assert.match(c.errors[0].stack, /\n +at /)
+            }
+        })
 
         tt('伺服器端拒絕連線而其訊息與附帶資料含token: 交出者已遮蔽, 其餘文字可讀', async function() {
             let fx = await fixture(answer)

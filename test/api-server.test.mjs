@@ -755,12 +755,11 @@ describe('api-server', function() {
             await assertNoUnhandled()
         })
 
-        it('R6: 函數resolve undefined時, 回覆之output為null(JSON會丟掉undefined)', async function() {
+        it('R6: 函數resolve undefined時, 回覆只有_id, 不帶output與reject', async function() {
             let l = await lib({ funcs: makeFuncs() })
             let r = await raw(l)
             let m = await r.rpc('und', null)
-            assert.strictEqual(Object.hasOwn(m, 'output'), true)
-            assert.strictEqual(m.output, null)
+            assert.deepStrictEqual(m, { _id: 'id-1' })
         })
 
         let falsy = [['zero', 0], ['nul', null], ['fls', false], ['emp', '']]
@@ -1668,9 +1667,9 @@ describe('api-server', function() {
             })
         })
 
-        //列: [案名, 函數回傳之值, 回覆之output]; 可傳輸者原樣(undefined轉null, 改前亦同)
+        //列: [案名, 函數回傳之值, 回覆之output]; 可傳輸者原樣(undefined者回覆不帶output)
         let kept = [
-            ['undefined', undefined, null],
+            ['undefined', undefined, undefined],
             ['null', null, null],
             ['含函數屬性之物件', { a: 1, f: () => 1 }, { a: 1 }],
             ['陣列內含函數', [1, () => 1], [1, null]],
@@ -1683,10 +1682,10 @@ describe('api-server', function() {
             ['空字串', '', ''],
         ]
         kept.forEach(function([name, v, out]) {
-            it(`R15: 函數回傳${name}時回覆之output為${JSON.stringify(out)}且不帶reject, 使用者端resolve`, async function() {
+            it(`R15: 函數回傳${name}時回覆${out === undefined ? '不帶output' : `之output為${JSON.stringify(out)}`}且不帶reject, 使用者端resolve`, async function() {
                 let l = await lib({ funcs: { out: () => Promise.resolve(v) } })
                 let { m, s } = await callBoth(l, 'out')
-                assert.strictEqual(Object.hasOwn(m, 'output'), true)
+                assert.strictEqual(Object.hasOwn(m, 'output'), out !== undefined)
                 assert.deepStrictEqual(m.output, out)
                 assert.strictEqual(Object.hasOwn(m, 'reject'), false)
                 assert.strictEqual(s.state, 'resolved')

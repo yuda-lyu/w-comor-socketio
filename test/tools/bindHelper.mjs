@@ -22,7 +22,7 @@ function getOwn(o, name) {
 export async function withNames(fn) {
     let list = []
     let called = []
-    let fx = await startFixture(8901, (socket, req, f) => {
+    let fx = await startFixture((socket, req, f) => {
         if (req.func === 'getFuncs') {
             f.reply(socket, req, { sys: 'sys', funcs: list })
             return
